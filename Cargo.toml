@@ -33,7 +33,7 @@ time = { version = "0.3", features = ["serde"] }
 thiserror = "2.0.12"
 tokio = { version = "1.46.1", features = ["full"] }
 twox-hash = "1.6"
-url = "2.5.4"
+url = "2.5.9"
 uuid = { version = "1.18.1", features = ["v4"] }
 
 [profile.dev]

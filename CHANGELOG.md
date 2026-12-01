@@ -12,6 +12,10 @@ Changelog structure and Rust semantic-versioning conventions.
 - Projection-owned lateral joins on PostgreSQL and MySQL 8.0.14 or later.
 - Typed recursive CTEs for reads on PostgreSQL, SQLite, MySQL, and MariaDB.
 
+### Security
+
+- Require `url` 2.5.9 or later to address RUSTSEC-2026-0592.
+
 ## 0.2.15
 
 ### Changed
