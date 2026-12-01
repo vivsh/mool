@@ -175,7 +175,7 @@ mod native {
     #[test]
     fn escaped_outer_sort_is_rejected() {
         SAVED.take();
-        let plan = || db::from(&Category::table()).all::<ScopeProbe>().plan();
+        let plan = || db::from(Category::table()).all::<ScopeProbe>().plan();
         assert!(plan().is_ok());
         assert!(
             matches!(plan(), Err(db::QueryError::InvalidProjection(reason)) if reason.contains("outside its lateral provider"))
@@ -192,7 +192,7 @@ mod native {
         nested: Option<CategoryWithLatestChild>,
     }
     fn nested(_: &ModelTable<Category>) -> Subquery<CategoryWithLatestChild> {
-        db::from(&Category::table())
+        db::from(Category::table())
             .all::<CategoryWithLatestChild>()
             .subquery()
     }
@@ -200,7 +200,7 @@ mod native {
     #[test]
     fn nested_lateral_is_rejected() {
         assert!(matches!(
-            db::from(&Category::table())
+            db::from(Category::table())
                 .all::<WithNestedProvider>()
                 .plan(),
             Err(db::QueryError::InvalidProjection(_))
