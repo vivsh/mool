@@ -1,6 +1,6 @@
 # Support Policy
 
-Mool 0.2.15 requires Rust 1.94 and SQLx 0.9.1. Earlier `0.2.x` releases
+Mool requires Rust 1.94 and SQLx 0.9.1 as of 0.2.15. Earlier `0.2.x` releases
 supported Rust 1.88 and SQLx 0.8. Patch releases preserve the published API
 unless a release note explicitly identifies an approved compatibility exception.
 
@@ -11,7 +11,8 @@ unless a release note explicitly identifies an approved compatibility exception.
 | Typed query planning and execution | Supported | Supported | Supported | Supported |
 | Schema metadata | Supported | Supported | Supported | Supported |
 | Mool migration workflow | Supported | Supported | Not supported | Not supported |
-| Lateral joins | Not supported | Not supported | Not supported | Not supported |
+| Lateral projections | Supported | Not supported | 8.0.14 or later | Not supported |
+| Recursive CTEs for reads | Supported | Supported | Supported | Supported |
 
 Live compatibility is maintained for PostgreSQL 15 and 18, MySQL 8.0 and 8.4,
 MariaDB 10.11 and 11.8, and SQLite through SQLx's bundled driver.

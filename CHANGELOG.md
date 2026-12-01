@@ -5,6 +5,13 @@ Changelog structure and Rust semantic-versioning conventions.
 
 ## Unreleased
 
+## 0.2.16
+
+### Added
+
+- Projection-owned lateral joins on PostgreSQL and MySQL 8.0.14 or later.
+- Typed recursive CTEs for reads on PostgreSQL, SQLite, MySQL, and MariaDB.
+
 ## 0.2.15
 
 ### Changed
