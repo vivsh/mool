@@ -22,6 +22,7 @@ pub(super) fn is_reference(field: &FieldMeta) -> bool {
         .as_ref()
         .is_some_and(|reference| reference.is_join_reference())
         || field.column.backref.is_some()
+        || field.column.lateral.is_some()
 }
 
 pub(super) fn is_write_candidate(field: &FieldMeta) -> bool {

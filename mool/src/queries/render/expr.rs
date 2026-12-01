@@ -10,8 +10,8 @@ use super::super::extension::ExprRenderCtx;
 use super::super::handles::{ColumnOwner, Table};
 use super::super::source::Source;
 use super::super::validate::{
-    is_model_root, source_alias, source_table, validate_identifier, validate_reference,
-    validate_source_identity, validate_table_source,
+    is_model_root, reject_recursive_mutation, source_alias, source_table, validate_identifier,
+    validate_reference, validate_source_identity, validate_table_source,
 };
 use super::{RenderMode, Renderer, SelectModel};
 use crate::QueryError;
@@ -109,11 +109,16 @@ impl Renderer {
             ExprNode::Over { expr, window } => {
                 super::super::render_window::render_over(self, expr, window, mode)
             }
-            ExprNode::InSource { left, source } => Ok(format!(
-                "{} IN ({})",
-                self.render_expr(left, mode)?,
-                self.render_source_column_query(source)?
-            )),
+            ExprNode::InSource { left, source } => {
+                if matches!(mode, RenderMode::MutationRoot { .. }) {
+                    reject_recursive_mutation(&source.source, self.dialect())?;
+                }
+                Ok(format!(
+                    "{} IN ({})",
+                    self.render_expr(left, mode)?,
+                    self.render_source_column_query(source)?
+                ))
+            }
             ExprNode::InList {
                 left,
                 values,
@@ -444,6 +449,21 @@ impl Renderer {
     ) -> Result<String, QueryError> {
         validate_identifier(&column.name)?;
         match (mode, &column.owner) {
+            (RenderMode::Select(model), ColumnOwner::OuterRoot(id)) => {
+                let (_, alias, _) = model
+                    .outer
+                    .as_ref()
+                    .filter(|(scope, _, _)| scope == id)
+                    .ok_or_else(|| {
+                        QueryError::InvalidProjection(
+                            "outer column outside its lateral provider".into(),
+                        )
+                    })?;
+                Ok(format!("{alias}.{}", column.name))
+            }
+            (RenderMode::MutationRoot { .. }, ColumnOwner::OuterRoot(_)) => Err(
+                QueryError::InvalidProjection("outer column in mutation".into()),
+            ),
             (RenderMode::Select(model), ColumnOwner::Root(table)) => {
                 validate_table_source(table, &model.source)?;
                 Ok(format!("{}.{}", model.root_alias, column.name))
@@ -540,6 +560,8 @@ fn relation_child_model(target: &Table, alias: &str) -> Result<SelectModel, Quer
         root_alias: alias.to_string(),
         scan_root_alias: source_alias(&Source::Table(target.clone()), alias),
         references: indexmap::IndexMap::new(),
+        lateral_fields: Vec::new(),
+        outer: None,
         columns: Vec::new(),
         result_type: "",
     })

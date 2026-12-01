@@ -16,6 +16,7 @@ pub struct RecordSchema<T> {
     pub(crate) table_schema: Option<&'static str>,
     pub(crate) root_name: Option<&'static str>,
     pub(crate) references: Vec<ReferenceMeta>,
+    pub(crate) lateral_fields: Vec<crate::queries::lateral::LateralField>,
     pub(crate) column_names: Vec<String>,
     pub(crate) insert_column_names: Vec<String>,
     pub(crate) update_column_names: Vec<String>,
@@ -30,11 +31,25 @@ impl<T> RecordSchema<T> {
             table_schema: None,
             root_name: None,
             references: Vec::new(),
+            lateral_fields: Vec::new(),
             column_names: Vec::new(),
             insert_column_names: Vec::new(),
             update_column_names: Vec::new(),
             _marker: PhantomData,
         }
+    }
+
+    /// Registers a generated typed lateral provider. Building metadata never calls it.
+    #[doc(hidden)]
+    pub fn lateral(
+        mut self,
+        name: &'static str,
+        join: crate::JoinType,
+        build: crate::queries::lateral::Provider,
+    ) -> Self {
+        self.lateral_fields
+            .push(crate::queries::lateral::LateralField { name, join, build });
+        self
     }
 
     /// Sets the optional table schema.
@@ -154,7 +169,43 @@ impl<T> ModelSchema<T> {
 /// The only required method is [`Record::record_schema`]; all metadata accessors
 /// default to reading it, so the derive macro stays thin and a hand-written
 /// record only supplies the schema plus its scan/bind behavior.
+///
+/// A lateral field must have the provider's row type:
+/// ```compile_fail
+/// use mool as db;
+/// use db::prelude::*;
+/// #[derive(Clone, db::Model)] struct Parent { id: i64 }
+/// #[derive(db::Record)] struct Child { id: i64 }
+/// fn wrong(_: &db::queries::ModelTable<Parent>) -> db::queries::Subquery<Parent> {
+///     db::from(&Parent::table()).all::<Parent>().subquery()
+/// }
+/// #[derive(db::Record)] struct ResultRow {
+///     #[column(flatten)] parent: Parent,
+///     #[column(lateral = wrong)] child: Option<Child>,
+/// }
+/// ```
+/// A projection cannot mix explicitly prefetched collections with lateral fields:
+/// ```compile_fail
+/// use mool as db;
+/// use db::prelude::*;
+/// #[derive(Clone, db::Model)] struct Parent { id: i64 }
+/// struct Children;
+/// fn latest(p: &db::queries::ModelTable<Parent>) -> db::queries::Subquery<Parent> {
+///     db::from(p).slice::<Parent>(0, 1).subquery()
+/// }
+/// #[derive(db::Record)] struct Mixed {
+///     #[column(flatten)] parent: Parent,
+///     #[column(lateral = latest)] latest: Option<Parent>,
+///     #[column(prefetch = Children)] children: Vec<Parent>,
+/// }
+/// ```
 pub trait Record: Sized {
+    /// Whether this row declares explicitly hydrated collections.
+    #[doc(hidden)]
+    const HAS_PREFETCH: bool = false;
+    /// How deeply lateral fields are embedded (zero, direct, or nested).
+    #[doc(hidden)]
+    const LATERAL_DEPTH: u8 = 0;
     /// Fluent metadata descriptor for this record.
     fn record_schema() -> RecordSchema<Self>;
 

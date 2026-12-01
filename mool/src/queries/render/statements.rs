@@ -15,6 +15,17 @@ impl Renderer {
         model: &SelectModel,
         slice: Option<(usize, usize)>,
     ) -> Result<String, QueryError> {
+        self.render_select_with_self(scope, model, slice, false)
+    }
+
+    /// Renders a select, permitting a bodyless root only in a validated recursive step.
+    pub(super) fn render_select_with_self(
+        &mut self,
+        scope: &QueryScope,
+        model: &SelectModel,
+        slice: Option<(usize, usize)>,
+        recursive_step: bool,
+    ) -> Result<String, QueryError> {
         let mut sql = String::new();
         self.render_with(scope, &mut sql)?;
         sql.push_str("SELECT ");
@@ -31,7 +42,7 @@ impl Renderer {
             sql.push_str("DISTINCT ");
         }
         self.render_projection(scope, model, &mut sql)?;
-        self.render_from(model, &mut sql)?;
+        self.render_from_with_self(model, recursive_step, &mut sql)?;
         self.render_filters(scope, RenderMode::Select(model), &mut sql)?;
         self.render_groups(scope, RenderMode::Select(model), &mut sql)?;
         self.render_having(scope, RenderMode::Select(model), &mut sql)?;

@@ -4,8 +4,10 @@ use crate::relations::{JoinType, ReferenceMeta};
 
 use super::super::handles::Table;
 use super::super::scope::QueryScope;
-use super::super::source::{CteSource, Source, SourceColumnRef};
-use super::super::validate::{validate_identifier, validate_source_column};
+use super::super::source::{CteBody, CteSource, Source, SourceColumnRef};
+use super::super::validate::{
+    reject_recursive_mutation_scope, validate_identifier, validate_source_column,
+};
 use super::{Renderer, SelectModel};
 use crate::QueryError;
 
@@ -15,6 +17,7 @@ impl Renderer {
         scope: &QueryScope,
         sql: &mut String,
     ) -> Result<(), QueryError> {
+        reject_recursive_mutation_scope(scope, self.dialect())?;
         let inline = matches!(
             self.dialect(),
             crate::placeholders::Dialect::Mysql | crate::placeholders::Dialect::Mariadb
@@ -25,7 +28,7 @@ impl Renderer {
                     .mutation_sources
                     .contains(&Source::Cte((*cte).clone()))
         });
-        self.render_cte_list(ctes, sql)
+        self.render_cte_list(ctes, false, sql)
     }
 
     pub(super) fn render_with(
@@ -33,36 +36,33 @@ impl Renderer {
         scope: &QueryScope,
         sql: &mut String,
     ) -> Result<(), QueryError> {
-        if scope.ctes.is_empty() {
-            return Ok(());
-        }
-        sql.push_str("WITH ");
-        for (idx, cte) in scope.ctes.iter().enumerate() {
-            if idx > 0 {
-                sql.push_str(", ");
-            }
-            self.render_cte(cte, sql)?;
-        }
-        sql.push(' ');
-        Ok(())
+        let recursive = scope
+            .ctes
+            .iter()
+            .any(|cte| matches!(cte.data.body, CteBody::Recursive { .. }));
+        self.render_cte_list(scope.ctes.iter(), recursive, sql)
     }
 
     fn render_cte_list<'a>(
         &mut self,
-        ctes: impl Iterator<Item = &'a CteSource>,
+        mut ctes: impl Iterator<Item = &'a CteSource>,
+        recursive: bool,
         sql: &mut String,
     ) -> Result<(), QueryError> {
-        let mut rendered = Vec::new();
+        let Some(first) = ctes.next() else {
+            return Ok(());
+        };
+        sql.push_str(if recursive {
+            "WITH RECURSIVE "
+        } else {
+            "WITH "
+        });
+        self.render_cte(first, sql)?;
         for cte in ctes {
-            let mut item = String::new();
-            self.render_cte(cte, &mut item)?;
-            rendered.push(item);
+            sql.push_str(", ");
+            self.render_cte(cte, sql)?;
         }
-        if !rendered.is_empty() {
-            sql.push_str("WITH ");
-            sql.push_str(&rendered.join(", "));
-            sql.push(' ');
-        }
+        sql.push(' ');
         Ok(())
     }
 
@@ -90,12 +90,14 @@ impl Renderer {
         match source {
             Source::Table(table) => sql.push_str(&self.render_table_name(table)?),
             Source::Cte(cte) if self.inline_mutation_ctes() => {
+                let CteBody::Select(select) = &cte.data.body else {
+                    return Err(QueryError::Unsupported {
+                        dialect: self.dialect().name(),
+                        feature: "recursive CTEs in mutations",
+                    });
+                };
                 sql.push('(');
-                sql.push_str(&self.render_select(
-                    &cte.data.scope,
-                    &cte.data.model,
-                    cte.data.slice,
-                )?);
+                sql.push_str(&self.render_select(&select.scope, &select.model, select.slice)?);
                 sql.push(')');
             }
             Source::Cte(cte) => sql.push_str(&cte.data.name),
@@ -126,10 +128,31 @@ impl Renderer {
         model: &SelectModel,
         sql: &mut String,
     ) -> Result<(), QueryError> {
+        self.render_from_with_self(model, false, sql)
+    }
+
+    pub(super) fn render_from_with_self(
+        &mut self,
+        model: &SelectModel,
+        recursive_step: bool,
+        sql: &mut String,
+    ) -> Result<(), QueryError> {
         sql.push_str(" FROM ");
+        if !recursive_step
+            && matches!(&model.source, Source::Cte(cte) if matches!(cte.data.body, CteBody::SelfReference))
+        {
+            return Err(QueryError::BindError(
+                "recursive self-reference outside its step".into(),
+            ));
+        }
         self.render_source(&model.source, &model.root_alias, sql)?;
-        for reference in model.references.values() {
-            self.render_reference(reference, model, sql)?;
+        if !model.reads_lateral_slots() {
+            for reference in model.references.values() {
+                self.render_reference(reference, model, sql)?;
+            }
+            for field in &model.lateral_fields {
+                self.render_lateral(model, field, sql)?;
+            }
         }
         Ok(())
     }
@@ -140,6 +163,9 @@ impl Renderer {
     ) -> Result<String, QueryError> {
         validate_source_column(column)?;
         match &column.source {
+            Source::Cte(cte) if matches!(cte.data.body, CteBody::SelfReference) => Err(
+                QueryError::BindError("recursive self-reference in a subquery".into()),
+            ),
             Source::Cte(cte) => Ok(format!("SELECT {} FROM {}", column.name, cte.data.name)),
             Source::Subquery(subquery) => Ok(format!(
                 "SELECT {}.{} FROM ({}) {}",
@@ -185,7 +211,26 @@ impl Renderer {
         validate_identifier(&cte.data.name)?;
         sql.push_str(&cte.data.name);
         sql.push_str(" AS (");
-        sql.push_str(&self.render_select(&cte.data.scope, &cte.data.model, cte.data.slice)?);
+        match &cte.data.body {
+            CteBody::Select(select) => {
+                sql.push_str(&self.render_select(&select.scope, &select.model, select.slice)?);
+            }
+            CteBody::Recursive { anchor, step } => {
+                sql.push_str(&self.render_select(&anchor.scope, &anchor.model, None)?);
+                sql.push_str(" UNION ALL ");
+                sql.push_str(&self.render_select_with_self(
+                    &step.scope,
+                    &step.model,
+                    None,
+                    true,
+                )?);
+            }
+            CteBody::SelfReference => {
+                return Err(QueryError::BindError(
+                    "recursive self-reference is not a CTE definition".into(),
+                ));
+            }
+        }
         sql.push(')');
         Ok(())
     }
@@ -204,7 +249,13 @@ impl Renderer {
                     sql.push_str(alias);
                 }
             }
-            Source::Cte(cte) => sql.push_str(&cte.data.name),
+            Source::Cte(cte) => {
+                sql.push_str(&cte.data.name);
+                if alias != cte.data.name.as_ref() {
+                    sql.push_str(" AS ");
+                    sql.push_str(alias);
+                }
+            }
             Source::Subquery(subquery) => {
                 sql.push('(');
                 sql.push_str(&self.render_select(

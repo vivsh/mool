@@ -13,7 +13,8 @@ use super::expr::{ColumnRef, ExprNode};
 use super::handles::{ColumnOwner, Table};
 use super::plan::{ParamSource, ParamSpec};
 use super::render::SelectModel;
-use super::source::{Source, SourceColumnRef};
+use super::scope::QueryScope;
+use super::source::{CteBody, Source, SourceColumnRef};
 use crate::QueryError;
 
 pub(super) fn validate_table_parts(
@@ -129,6 +130,118 @@ pub(super) fn output_column(column: &str) -> Result<String, QueryError> {
     Ok(column.to_string())
 }
 
+/// Checks the shared SQL subset and prevents name-based self-references.
+pub(super) fn validate_recursive_branch(
+    scope: &QueryScope,
+    model: &SelectModel,
+    name: &str,
+    step: bool,
+) -> Result<(), QueryError> {
+    let invalid = |modifier| QueryError::InvalidModifier {
+        modifier,
+        terminal: "recursive CTE branch",
+    };
+    if !model.lateral_fields.is_empty() {
+        return Err(invalid("lateral projection"));
+    }
+    if !scope.ctes.is_empty() {
+        return Err(invalid("WITH"));
+    }
+    if !scope.orders.is_empty() {
+        return Err(invalid("ORDER BY"));
+    }
+    if matches!(scope.source, Source::Subquery(_)) {
+        return Err(invalid("derived FROM source"));
+    }
+    if step
+        && (scope.distinct
+            || !scope.distinct_on.is_empty()
+            || !scope.groups.is_empty()
+            || !scope.having.is_empty())
+    {
+        return Err(invalid("DISTINCT, GROUP BY, or HAVING in recursive step"));
+    }
+    #[cfg(any(feature = "postgres", feature = "mysql", feature = "mariadb"))]
+    if scope.lock.is_some() {
+        return Err(invalid("row locking"));
+    }
+    let (_, root_schema, root_name) = source_key(&scope.source);
+    if (!step && root_schema.is_none() && root_name.eq_ignore_ascii_case(name))
+        || model.references.values().any(|reference| {
+            reference.table_schema.is_none() && reference.table_name.eq_ignore_ascii_case(name)
+        })
+    {
+        return Err(QueryError::BindError(format!(
+            "recursive CTE '{name}' shadows a source used by one of its branches"
+        )));
+    }
+    let mut columns = HashSet::new();
+    for column in &model.columns {
+        let name = output_column(column)?;
+        if !columns.insert(name.to_ascii_lowercase()) {
+            return Err(QueryError::InvalidProjection(format!(
+                "duplicate recursive CTE output column '{name}'"
+            )));
+        }
+    }
+    for expr in scope.expression_nodes() {
+        validate_recursive_expression(expr, step)?;
+    }
+    Ok(())
+}
+
+/// Checks that branch expressions can be evaluated in one portable select.
+fn validate_recursive_expression(node: &ExprNode, step: bool) -> Result<(), QueryError> {
+    let invalid = |modifier| QueryError::InvalidModifier {
+        modifier,
+        terminal: "recursive CTE branch",
+    };
+    let validate = |expr: &ExprNode| validate_recursive_expression(expr, step);
+    match node {
+        ExprNode::Column(_) | ExprNode::Value(_) => Ok(()),
+        ExprNode::Binary { left, right, .. } | ExprNode::Bool { left, right, .. } => {
+            validate(left)?;
+            validate(right)
+        }
+        ExprNode::Unary { expr, .. } | ExprNode::NullCheck { expr, .. } => validate(expr),
+        ExprNode::Between {
+            expr, lower, upper, ..
+        } => {
+            validate(expr)?;
+            validate(lower)?;
+            validate(upper)
+        }
+        ExprNode::Function { function, .. } if step && function.supports_window() => {
+            Err(invalid("aggregate or window function in recursive step"))
+        }
+        ExprNode::Function { args, .. } | ExprNode::Custom { args, .. } => args
+            .iter()
+            .try_for_each(|expr| validate_recursive_expression(expr, step)),
+        ExprNode::InList { left, values, .. } => {
+            validate(left)?;
+            values
+                .iter()
+                .try_for_each(|expr| validate_recursive_expression(expr, step))
+        }
+        #[cfg(feature = "text-search")]
+        ExprNode::TextSearch { query, .. } => validate(query),
+        #[cfg(feature = "fuzzy-search")]
+        ExprNode::Fuzzy {
+            query, threshold, ..
+        } => {
+            validate(query)?;
+            threshold.as_deref().map_or(Ok(()), validate)
+        }
+        #[cfg(feature = "vector")]
+        ExprNode::VectorDistance { query, .. } => validate(query),
+        ExprNode::Over { .. } => Err(invalid("window expression")),
+        ExprNode::InSource { .. }
+        | ExprNode::RelationExists { .. }
+        | ExprNode::RelationAggregate { .. }
+        | ExprNode::ManyToManyExists { .. } => Err(invalid("subquery expression")),
+    }
+}
+
 pub(super) fn validate_table_source(table: &Table, source: &Source) -> Result<(), QueryError> {
     match source {
         Source::Table(source) => validate_table_identity(table, source),
@@ -209,6 +322,120 @@ pub(super) fn validate_named_output(columns: &[String], name: &str) -> Result<()
         return Ok(());
     }
     Err(QueryError::InvalidProjection(name.to_string()))
+}
+
+/// Rejects recursive definitions even when nested inside a mutation's source.
+pub(super) fn reject_recursive_mutation(
+    source: &Source,
+    dialect: Dialect,
+) -> Result<(), QueryError> {
+    if source_has_recursive_cte(source) {
+        return Err(recursive_mutation_error(dialect));
+    }
+    Ok(())
+}
+
+/// Checks the mutation's registered CTEs, attached sources and filters.
+pub(super) fn reject_recursive_mutation_scope(
+    scope: &QueryScope,
+    dialect: Dialect,
+) -> Result<(), QueryError> {
+    if scope_has_recursive_cte(scope) {
+        return Err(recursive_mutation_error(dialect));
+    }
+    Ok(())
+}
+
+fn recursive_mutation_error(dialect: Dialect) -> QueryError {
+    QueryError::Unsupported {
+        dialect: dialect.name(),
+        feature: "recursive CTEs in mutations",
+    }
+}
+
+fn source_has_recursive_cte(source: &Source) -> bool {
+    match source {
+        Source::Cte(cte) => cte_body_is_recursive(&cte.data.body),
+        Source::Subquery(query) => scope_has_recursive_cte(&query.data.scope),
+        Source::Table(_) => false,
+    }
+}
+
+fn cte_body_is_recursive(body: &CteBody) -> bool {
+    match body {
+        CteBody::Select(select) => scope_has_recursive_cte(&select.scope),
+        CteBody::Recursive { .. } | CteBody::SelfReference => true,
+    }
+}
+
+fn scope_has_recursive_cte(scope: &QueryScope) -> bool {
+    scope
+        .ctes
+        .iter()
+        .any(|cte| cte_body_is_recursive(&cte.data.body))
+        || source_has_recursive_cte(&scope.source)
+        || scope.mutation_sources.iter().any(source_has_recursive_cte)
+        || scope.expression_nodes().any(expr_has_recursive_cte)
+}
+
+/// Recurses through expression children that may use a derived source.
+fn expr_has_recursive_cte(node: &ExprNode) -> bool {
+    match node {
+        ExprNode::Column(_) | ExprNode::Value(_) => false,
+        ExprNode::Binary { left, right, .. } | ExprNode::Bool { left, right, .. } => {
+            expr_has_recursive_cte(left) || expr_has_recursive_cte(right)
+        }
+        ExprNode::Unary { expr, .. } | ExprNode::NullCheck { expr, .. } => {
+            expr_has_recursive_cte(expr)
+        }
+        ExprNode::Between {
+            expr, lower, upper, ..
+        } => {
+            expr_has_recursive_cte(expr)
+                || expr_has_recursive_cte(lower)
+                || expr_has_recursive_cte(upper)
+        }
+        ExprNode::Function { args, .. } | ExprNode::Custom { args, .. } => {
+            args.iter().any(expr_has_recursive_cte)
+        }
+        ExprNode::InSource { left, source } => {
+            expr_has_recursive_cte(left) || source_has_recursive_cte(&source.source)
+        }
+        ExprNode::InList { left, values, .. } => {
+            expr_has_recursive_cte(left) || values.iter().any(expr_has_recursive_cte)
+        }
+        ExprNode::RelationExists { predicate, .. }
+        | ExprNode::ManyToManyExists { predicate, .. } => {
+            predicate.as_deref().is_some_and(expr_has_recursive_cte)
+        }
+        ExprNode::RelationAggregate { expr, .. } => {
+            expr.as_deref().is_some_and(expr_has_recursive_cte)
+        }
+        ExprNode::Over { expr, window } => {
+            expr_has_recursive_cte(expr)
+                || window.partitions.iter().any(expr_has_recursive_cte)
+                || window
+                    .orders
+                    .iter()
+                    .any(|order| expr_has_recursive_cte(&order.expr))
+                || window.frame.as_ref().is_some_and(|frame| {
+                    [&frame.start, &frame.end]
+                        .iter()
+                        .any(|bound| bound.expr.as_deref().is_some_and(expr_has_recursive_cte))
+                })
+        }
+        #[cfg(feature = "text-search")]
+        ExprNode::TextSearch { query, .. } => expr_has_recursive_cte(query),
+        #[cfg(feature = "fuzzy-search")]
+        ExprNode::Fuzzy {
+            query, threshold, ..
+        } => {
+            expr_has_recursive_cte(query)
+                || threshold.as_deref().is_some_and(expr_has_recursive_cte)
+        }
+        #[cfg(feature = "vector")]
+        ExprNode::VectorDistance { query, .. } => expr_has_recursive_cte(query),
+    }
 }
 
 pub(super) fn validate_expr_owners(
@@ -339,6 +566,12 @@ fn validate_column_owner(
     allow_references: bool,
 ) -> Result<(), QueryError> {
     match &column.owner {
+        // The matching lexical binding is checked during rendering; a subquery is
+        // constructed before its provider context exists.
+        ColumnOwner::OuterRoot(_) if allow_references => Ok(()),
+        ColumnOwner::OuterRoot(_) => Err(QueryError::InvalidProjection(
+            "outer column outside lateral provider".into(),
+        )),
         ColumnOwner::Root(table) => validate_table_source(table, source),
         ColumnOwner::Source(owner) => validate_source_identity(owner, source),
         ColumnOwner::Reference(reference) if allow_references => {
@@ -432,6 +665,11 @@ pub(super) fn validate_conflict_columns(
     for column in columns {
         validate_identifier(&column.name)?;
         match &column.owner {
+            ColumnOwner::OuterRoot(_) => {
+                return Err(QueryError::InvalidProjection(
+                    "outer column in conflict target".into(),
+                ));
+            }
             ColumnOwner::Root(table) => validate_table_identity(table, source)?,
             ColumnOwner::Source(owner) => {
                 return Err(QueryError::BindError(format!(
@@ -455,6 +693,11 @@ pub(super) fn validate_returning_supported(dialect: Dialect) -> Result<(), Query
 }
 
 pub(super) fn validate_returning_projection(model: &SelectModel) -> Result<(), QueryError> {
+    if !model.lateral_fields.is_empty() {
+        return Err(QueryError::InvalidProjection(
+            "lateral projections are read-only".into(),
+        ));
+    }
     if let Some(reference) = model.references.keys().next() {
         return Err(QueryError::BindError(format!(
             "RETURNING does not support joined reference '{}'",

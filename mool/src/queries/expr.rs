@@ -456,6 +456,14 @@ impl Expr<bool> {
 pub trait IntoExpr<T> {
     #[doc(hidden)]
     fn into_expr(self) -> Expr<T>;
+
+    /// Widens the Rust result type without a SQL cast or a bind parameter.
+    fn as_nullable(&self) -> Expr<Option<T>>
+    where
+        Self: Clone,
+    {
+        Expr::new(self.clone().into_expr().node)
+    }
 }
 
 impl<T> IntoExpr<T> for Expr<T> {

@@ -22,6 +22,15 @@ where
     pub(super) _marker: PhantomData<fn() -> T>,
 }
 
+/// Typed access to the rows of a recursive CTE while building its step.
+///
+/// Use this as the step's root with `db::from(previous)`. A query that uses
+/// this source outside the step fails planning.
+pub struct RecursiveCteRef<T: Projectable> {
+    pub(super) source: CteSource,
+    pub(super) columns: T::Columns,
+}
+
 /// Typed subquery source.
 pub struct Subquery<T>
 where
@@ -61,6 +70,7 @@ pub(super) struct PickedData {
 /// Source handle passed to generated projection metadata.
 #[derive(Clone)]
 pub struct ProjectionSource {
+    prefix: Option<String>,
     pub(super) source: Source,
 }
 
@@ -92,10 +102,23 @@ pub struct SubquerySource {
 
 pub(super) struct CteData {
     pub(super) name: Arc<str>,
+    pub(super) columns: Arc<[String]>,
+    pub(super) body: CteBody,
+}
+
+pub(super) struct CteSelect {
     pub(super) scope: QueryScope,
     pub(super) model: SelectModel,
     pub(super) slice: Option<(usize, usize)>,
-    pub(super) columns: Vec<String>,
+}
+
+pub(super) enum CteBody {
+    Select(CteSelect),
+    Recursive {
+        anchor: CteSelect,
+        step: Box<CteSelect>,
+    },
+    SelfReference,
 }
 
 pub(super) struct SubqueryData {
@@ -344,6 +367,13 @@ where
     }
 }
 
+impl<T: Projectable> RecursiveCteRef<T> {
+    /// Returns the typed columns defined by the anchor query.
+    pub fn cols(&self) -> T::Columns {
+        self.columns.clone()
+    }
+}
+
 impl<T> Subquery<T>
 where
     T: Projectable,
@@ -386,7 +416,7 @@ impl SourceMeta {
             name: source.data.name.to_string(),
             schema: None,
             writable_columns: Vec::new(),
-            output_columns: source.data.columns.clone(),
+            output_columns: source.data.columns.to_vec(),
         }
     }
 
@@ -454,7 +484,7 @@ where
 }
 
 impl<T> ProjectedColumn<T> {
-    fn new(source: Source, name: &'static str) -> Self {
+    fn new(source: Source, name: &str) -> Self {
         Self {
             data: Arc::new(SourceColumnData {
                 source,
@@ -685,11 +715,39 @@ impl<T> Picked<T> {
 
 impl ProjectionSource {
     pub(super) fn new(source: Source) -> Self {
-        Self { source }
+        Self {
+            source,
+            prefix: None,
+        }
+    }
+
+    /// Preserves nested output identity for a materialized lateral projection.
+    #[doc(hidden)]
+    pub fn nested(&self, name: &str) -> Self {
+        if super::lateral::source_model(&self.source).is_none_or(|m| m.lateral_fields.is_empty()) {
+            return self.clone();
+        }
+        Self {
+            source: self.source.clone(),
+            prefix: Some(
+                self.prefix
+                    .as_ref()
+                    .map_or_else(|| name.into(), |p| format!("{p}.{name}")),
+            ),
+        }
     }
 
     /// Returns a projected output column for generated source column structs.
     pub fn col<T>(&self, name: &'static str) -> ProjectedColumn<T> {
+        if let Some(prefix) = &self.prefix
+            && let Some(model) = super::lateral::source_model(&self.source)
+            && let Some(i) = model
+                .columns
+                .iter()
+                .position(|col| col == &format!("{prefix}.{name}"))
+        {
+            return ProjectedColumn::new(self.source.clone(), &model.wire_name(i));
+        }
         ProjectedColumn::new(self.source.clone(), name)
     }
 }
@@ -721,6 +779,12 @@ where
 {
     fn into_table_source(self) -> Source {
         Source::Cte(self.as_source())
+    }
+}
+
+impl<T: Projectable> IntoTableSource for &RecursiveCteRef<T> {
+    fn into_table_source(self) -> Source {
+        Source::Cte(self.source.clone())
     }
 }
 

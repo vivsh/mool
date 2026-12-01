@@ -20,7 +20,7 @@ Notes:
   Postgres, MySQL, and MariaDB use sqlx::test, which creates a temporary test
   database from the provided base URL and drops it after the test run.
   Suite "smoke" runs CRUD interoperability only. Suite "all" also verifies
-  commit, rollback, savepoint, and rollback-on-drop transaction behavior.
+  transaction behavior and recursive category-tree queries.
   Suite "search" runs capability-specific live search fixtures. PostgreSQL
   requires pg_trgm and vector; MariaDB vectors require the 11.8 target line.
 USAGE
@@ -119,7 +119,8 @@ run_cargo_suite() {
   cargo test --locked -p mool --no-default-features --features "${features}" \
     --test sqlx_smoke --test sqlx_transactions --test batch_writes_sqlx \
     --test datetime_sqlx --test many_to_many_mutations_sqlx \
-    --test source_driven_mutations_sqlx --test test_database -- --ignored
+    --test source_driven_mutations_sqlx --test recursive_ctes_sqlx --test lateral_projections \
+    --test test_database -- --ignored
 }
 
 run_search_suite() {

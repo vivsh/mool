@@ -120,6 +120,7 @@ where
 /// Logical reference source handle for generated column shapes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Reference {
+    pub(super) outer: Option<VarId>,
     pub(super) name: Arc<str>,
 }
 
@@ -138,6 +139,7 @@ pub(super) struct ColumnData {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum ColumnOwner {
+    OuterRoot(VarId),
     Root(Table),
     Source(Source),
     Reference(Arc<str>),
@@ -328,6 +330,26 @@ where
         }
     }
 
+    /// Binds generated outer columns without changing the physical table identity.
+    #[doc(hidden)]
+    pub fn lateral_root(table: &Table, binding: &Reference) -> Result<Self, crate::QueryError>
+    where
+        M: Model,
+    {
+        if !table.data.model.as_ref().is_some_and(|m| {
+            m.name.as_ref() == M::table_name() && m.schema.as_deref() == M::table_schema()
+        }) {
+            return Err(crate::QueryError::InvalidProjection(
+                "lateral requires its typed model root".into(),
+            ));
+        }
+        Ok(Self {
+            table: table.clone(),
+            columns: M::cols_for_reference(binding),
+            _marker: PhantomData,
+        })
+    }
+
     /// Creates a model table with known record columns for validation.
     #[doc(hidden)]
     pub fn new_with_columns(table: Table, columns: Vec<String>) -> Self {
@@ -413,7 +435,13 @@ impl Reference {
     /// Returns a typed column handle owned by this logical reference.
     #[doc(hidden)]
     pub fn col<T>(&self, name: &str) -> Column<T> {
-        Column::new(ColumnOwner::Reference(self.name.clone()), name)
+        Column::new(
+            self.outer.map_or_else(
+                || ColumnOwner::Reference(self.name.clone()),
+                ColumnOwner::OuterRoot,
+            ),
+            name,
+        )
     }
 }
 

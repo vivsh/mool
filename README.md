@@ -95,7 +95,42 @@ databases.
 
 Automatic migrations are supported for PostgreSQL and SQLite. MySQL and MariaDB
 are query backends only; Mool does not execute migrations for either backend.
-Lateral joins are not currently supported.
+On PostgreSQL and MySQL 8.0.14+, use a lateral projection when choosing a row
+requires a per-parent query (for example, the newest child). Use an ordinary
+reference for an equality relationship, and explicit prefetch for a collection.
+
+```rust
+#[derive(db::Record)]
+struct CategoryWithLatestChild {
+    #[column(flatten)]
+    category: Category,
+    #[column(lateral = latest_child)]
+    latest_child: Option<Category>,
+}
+
+fn latest_child(parent: &db::queries::ModelTable<Category>) -> db::queries::Subquery<Category> {
+    use db::prelude::*;
+    let child = Category::table();
+    db::from(&child)
+        .filter(child.parent_id.eq(parent.id.as_nullable()))
+        .sort(child.created_at.desc())
+        .sort(child.id.desc())
+        .slice::<Category>(0, 1)
+        .subquery()
+}
+
+let rows = db::from(&Category::table())
+    .all::<CategoryWithLatestChild>()
+    .exec(&mut session)
+    .await?;
+```
+
+The provider builds SQL, not one application query per parent. A nullable field
+keeps unmatched parents; a required field removes them. Multiple matches repeat
+result rows, and outer pagination counts those rows, not distinct parents.
+A root `.count()` does not select a projection. Correlation is scoped to the
+immediate flattened model. Do not combine lateral fields with prefetch or nest
+lateral providers. SQLite and MariaDB reject lateral projections during planning.
 Do not use `--all-features`: backend features are exclusive.
 
 `mool::prelude::*` is the normal application import. It includes the common
@@ -431,6 +466,63 @@ Derived sources remain typed. Build a query, turn it into a `subquery_as(...)`
 or `cte_as(...)`, and use its output handles in the parent query. The expression
 API covers comparisons, boolean logic, `IN`, null checks, `CASE`, casts,
 common functions, aggregates, windows, and backend-specific capabilities.
+
+Use `.recursive_cte(step)` to walk a hierarchy in one read query. The step
+receives the previous rows as a typed source. A reference on the step's
+projection can select the next rows, as in this category tree.
+
+```rust
+#[derive(Debug, Clone, db::Model)]
+#[table(name = "categories")]
+struct Category {
+    id: i64,
+    parent_id: Option<i64>,
+    name: String,
+}
+
+#[derive(Debug, db::Record)]
+struct TreeRow {
+    #[column(flatten)]
+    category: Category,
+    depth: i32,
+}
+
+#[derive(Debug, db::Record)]
+struct ChildStep {
+    #[column(reference(on(from = "id", to = "parent_id")))]
+    child: Category,
+    depth: i32,
+}
+
+let categories = Category::table();
+let row = db::out::<TreeRow>();
+let step = db::out::<ChildStep>();
+let tree = db::from(&categories)
+    .filter(categories.id.eq(db::val(root_id)))
+    .all::<TreeRow>()
+    .set(&row.depth, db::val(0_i32))
+    .recursive_cte(|previous| {
+        let depth = previous.cols().depth;
+        db::from(previous)
+            .filter(depth.lt(db::val(max_depth)))
+            .all::<ChildStep>()
+            .set(&step.depth, depth.plus(db::val(1_i32)))
+    });
+let rows = db::from(&tree)
+    .with(&tree)
+    .sort(tree.cols().depth.asc())
+    .all::<TreeRow>()
+    .exec(&mut session)
+    .await?;
+```
+
+Use `.recursive_cte_as("category_tree", step)` for a specific name. Both
+branches must emit the same ordered SQL columns with compatible types. The
+database combines them using `UNION ALL`, so add a step predicate when the
+walk needs a bound. MySQL and MariaDB can infer column types and widths from
+the seed, so cast seed expressions where needed with the database's supported
+cast types. Recursive CTEs are available for read queries on PostgreSQL,
+SQLite, MySQL, and MariaDB.
 
 Composition itself is infallible. Invalid names, source ownership, unsupported
 combinations, and missing bindings surface from `.plan()`, `.plans()`, or

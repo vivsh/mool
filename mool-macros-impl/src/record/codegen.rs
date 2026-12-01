@@ -60,9 +60,21 @@ pub(crate) fn derive_record_impl(
 
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
     let table_name = gen_table_name(&parsed, &crate_path);
-    let table_schema = gen_table_schema(&parsed);
+    let table_schema = gen_table_schema(&parsed, &crate_path);
     let scan_root = gen_scan_root(&parsed.fields);
     let references = gen_references(&parsed.fields, &crate_path);
+    let laterals = match gen_laterals(&parsed, &crate_path) {
+        Ok(fields) => fields,
+        Err(err) => return err.to_compile_error(),
+    };
+    let has_prefetch = parsed.fields.iter().any(|f| f.column.prefetch.is_some());
+    let direct = !laterals.is_empty();
+    let nested: Vec<_> = parsed
+        .fields
+        .iter()
+        .filter(|f| is_selectable(f) && !is_skip(f) && (is_flatten(f) || is_reference(f)))
+        .map(|f| option_inner_type(&f.ty).unwrap_or(&f.ty))
+        .collect();
     let field_inits = gen_field_initializers(&parsed.fields, &crate_path);
     let field_inits_unordered = gen_field_initializers_unordered(&parsed.fields, &crate_path);
     let column_names = gen_record_column_names(&parsed.fields, &crate_path);
@@ -92,6 +104,8 @@ pub(crate) fn derive_record_impl(
 
     quote! {
         impl #impl_generics #crate_path::Record for #ident #ty_generics #where_clause {
+            const HAS_PREFETCH: bool = #has_prefetch #(|| <#nested as #crate_path::Record>::HAS_PREFETCH)*;
+            const LATERAL_DEPTH: u8 = if false #(|| <#nested as #crate_path::Record>::LATERAL_DEPTH != 0)* { 2 } else { #direct as u8 };
             fn record_schema() -> #crate_path::RecordSchema<Self> {
                 let references = {
                     let mut refs = ::std::vec::Vec::new();
@@ -117,6 +131,7 @@ pub(crate) fn derive_record_impl(
                     .schema(#table_schema)
                     .root(#scan_root)
                     .references(references)
+                    #(#laterals)*
                     .columns(columns)
                     .insert_columns(insert_columns)
                     .update_columns(update_columns)
@@ -209,6 +224,51 @@ pub(crate) fn derive_record_impl(
 
         #typed_handles
     }
+}
+
+/// Generates type-checked provider adapters without executing application code.
+fn gen_laterals(
+    parsed: &ParsedStruct,
+    path: &proc_macro2::TokenStream,
+) -> syn::Result<Vec<proc_macro2::TokenStream>> {
+    let mut definitions = Vec::new();
+    for f in &parsed.fields {
+        let Some(provider) = &f.column.lateral else {
+            continue;
+        };
+        let roots: Vec<_> = parsed
+            .fields
+            .iter()
+            .filter(|f| is_flatten(f) && is_selectable(f) && !is_skip(f))
+            .collect();
+        if roots.len() != 1 || parsed.fields.iter().any(|f| f.column.prefetch.is_some()) {
+            return Err(syn::Error::new_spanned(
+                &f.ty,
+                "lateral requires exactly one flattened model root and cannot be mixed with prefetch",
+            ));
+        }
+        let root = &roots[0].ty;
+        let provider = &provider.path;
+        let ty = option_inner_type(&f.ty).unwrap_or(&f.ty);
+        let name = f
+            .ident
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        let join = if is_option(&f.ty) {
+            quote!(Left)
+        } else {
+            quote!(Inner)
+        };
+        definitions.push(quote! {
+            .lateral(#name, #path::JoinType::#join, |table, binding| {
+                let parent = #path::queries::ModelTable::<#root>::lateral_root(table, binding)?;
+                let body: #path::queries::Subquery<#ty> = #provider(&parent);
+                body.lateral_body()
+            })
+        });
+    }
+    Ok(definitions)
 }
 
 /// Generates physical-column serialization for migration-managed records.
@@ -420,6 +480,18 @@ fn gen_field_initializers(
 
         let init = if is_skip(field) || !is_selectable(field) {
             gen_default_init(ident)
+        } else if field.column.lateral.is_some() && is_option(&field.ty) {
+            let inner = option_inner_type(&field.ty).unwrap_or(&field.ty);
+            quote! { #ident: {
+                let absent = row.try_get_raw(*start_idx)?.is_null();
+                *start_idx += 1;
+                if absent {
+                    *start_idx += <#inner as #crate_path::Record>::record_column_names().len();
+                    None
+                } else {
+                    Some(<#inner as #crate_path::Record>::record_scan_ordered(row, start_idx)?)
+                }
+            }, }
         } else if is_reference(field) && is_option(&field.ty) {
             gen_optional_reference_init(ident, &field.ty, crate_path)
         } else if is_flatten(field) || is_reference(field) {
@@ -454,10 +526,16 @@ fn gen_table_name(
         return quote! { #value };
     }
 
+    if let Some(root) = parsed.fields.iter().find(|f| is_flatten(f))
+        && parsed.fields.iter().any(|f| f.column.lateral.is_some())
+    {
+        let ty = &root.ty;
+        return quote! { <#ty as #crate_path::Record>::record_table_name() };
+    }
     if let Some(field) = parsed
         .fields
         .iter()
-        .find(|field| is_flatten(field) || is_reference(field))
+        .find(|field| is_flatten(field) || (is_reference(field) && field.column.lateral.is_none()))
     {
         let ty = option_inner_type(&field.ty).unwrap_or(&field.ty);
         return quote! { <#ty as #crate_path::Record>::record_table_name() };
@@ -467,19 +545,36 @@ fn gen_table_name(
     quote! { #value }
 }
 
-fn gen_table_schema(parsed: &ParsedStruct) -> proc_macro2::TokenStream {
+fn gen_table_schema(
+    parsed: &ParsedStruct,
+    path: &proc_macro2::TokenStream,
+) -> proc_macro2::TokenStream {
     if let Some(schema) = parsed.container.schema.as_ref() {
         let value = schema.value();
         quote! { Some(#value) }
+    } else if parsed.fields.iter().any(|f| f.column.lateral.is_some())
+        && let Some(root) = parsed.fields.iter().find(|f| is_flatten(f))
+    {
+        let ty = &root.ty;
+        quote! { <#ty as #path::Record>::record_table_schema() }
     } else {
         quote! { None }
     }
 }
 
 fn gen_scan_root(fields: &[FieldMeta]) -> proc_macro2::TokenStream {
+    if fields.iter().any(|f| f.column.lateral.is_some())
+        && let Some(root) = fields
+            .iter()
+            .find(|f| is_flatten(f))
+            .and_then(|f| f.ident.as_ref())
+    {
+        let name = root.to_string();
+        return quote!(Some(#name));
+    }
     if let Some(field) = fields
         .iter()
-        .find(|field| is_flatten(field) || is_reference(field))
+        .find(|field| is_flatten(field) || (is_reference(field) && field.column.lateral.is_none()))
         && let Some(ident) = &field.ident
     {
         let value = ident.to_string();

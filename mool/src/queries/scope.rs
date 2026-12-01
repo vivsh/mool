@@ -18,7 +18,10 @@ use super::handles::{Var, VarId};
 use super::output::{IntoOutputTarget, SelectAssignment, select_assignment};
 use super::plan::QueryPlan;
 use super::render::SelectModel;
-use super::source::{Cte, CteData, CteSource, Source, Subquery, SubqueryData, SubquerySource};
+use super::source::{
+    Cte, CteBody, CteData, CteSelect, CteSource, ProjectionSource, RecursiveCteRef, Source,
+    Subquery, SubqueryData, SubquerySource,
+};
 use super::traits::{IntoTableSource, Projectable};
 use super::validate::{
     generated_source_name, validate_returning_projection, validate_returning_supported,
@@ -237,17 +240,73 @@ impl QueryScope {
         T: Record + Projectable + 'static,
     {
         let source = self.compose_select_source::<T>(name, slice);
-        let data = Arc::new(CteData {
+        Self::finish_cte(CteData {
             name: Arc::from(name),
-            scope: self,
-            model: source.model,
-            slice: source.slice,
-            columns: source.columns,
-        });
+            columns: source.columns.into(),
+            body: CteBody::Select(CteSelect {
+                scope: self,
+                model: source.model,
+                slice: source.slice,
+            }),
+        })
+    }
+
+    /// Builds both branches while keeping the recursive source independent of its definition.
+    pub(super) fn recursive_cte_as<T, U>(
+        mut self,
+        name: &str,
+        step: impl FnOnce(&RecursiveCteRef<T>) -> Self,
+    ) -> Cte<T>
+    where
+        T: Projectable + 'static,
+        U: Record + 'static,
+    {
+        let anchor = self.compose_select_source::<T>(name, None);
+        let name: Arc<str> = Arc::from(name);
+        let columns: Arc<[String]> = anchor.columns.into();
+        let source = CteSource {
+            data: Arc::new(CteData {
+                name: name.clone(),
+                columns: columns.clone(),
+                body: CteBody::SelfReference,
+            }),
+        };
+        let previous = RecursiveCteRef {
+            columns: T::projected_columns(ProjectionSource::new(Source::Cte(source.clone()))),
+            source,
+        };
+        self.validate_recursive_branch(&anchor.model, &name, false);
+        let mut step = step(&previous);
+        let select = step.compose_recursive_step::<U>(&previous.source);
+        step.validate_recursive_branch(&select.model, &name, true);
+        if select.columns.as_slice() != columns.as_ref() {
+            step.errors.push(QueryError::InvalidProjection(format!(
+                "recursive CTE '{}' step must emit {:?} in order, got {:?}",
+                name, columns, select.columns
+            )));
+        }
+        Self::finish_cte(CteData {
+            name,
+            columns,
+            body: CteBody::Recursive {
+                anchor: CteSelect {
+                    scope: self,
+                    model: anchor.model,
+                    slice: None,
+                },
+                step: Box::new(CteSelect {
+                    scope: step,
+                    model: select.model,
+                    slice: None,
+                }),
+            },
+        })
+    }
+
+    fn finish_cte<T: Projectable>(data: CteData) -> Cte<T> {
+        let data = Arc::new(data);
         let cte_source = CteSource { data: data.clone() };
-        let columns = T::projected_columns(super::source::ProjectionSource::new(Source::Cte(
-            cte_source,
-        )));
+        let columns = T::projected_columns(ProjectionSource::new(Source::Cte(cte_source)));
         Cte {
             data,
             columns,

@@ -18,6 +18,7 @@ use super::validate::{
 use crate::QueryError;
 
 mod expr;
+mod lateral;
 mod params;
 mod projection;
 #[cfg(any(feature = "text-search", feature = "fuzzy-search", feature = "vector"))]
@@ -33,6 +34,8 @@ pub(super) struct SelectModel {
     pub(super) scan_root_alias: String,
     pub(super) references: IndexMap<String, ReferenceMeta>,
     pub(super) columns: Vec<String>,
+    pub(in crate::queries) lateral_fields: Vec<super::lateral::LateralField>,
+    pub(in crate::queries) outer: Option<(VarId, String, bool)>,
     pub(super) result_type: &'static str,
 }
 
@@ -54,9 +57,31 @@ impl SelectModel {
     where
         T: Record,
     {
-        validate_source_shape::<T>(source)?;
+        Self::new_with_self::<T>(source, false)
+    }
+
+    /// Uses the recursive source's own alias even when every row field is projected from references.
+    pub(super) fn new_with_self<T>(
+        source: &Source,
+        recursive_step: bool,
+    ) -> Result<Self, QueryError>
+    where
+        T: Record,
+    {
+        if T::LATERAL_DEPTH > 1 || (T::LATERAL_DEPTH != 0 && T::HAS_PREFETCH) {
+            return Err(QueryError::InvalidProjection(
+                "nested lateral and lateral with prefetch are not supported".into(),
+            ));
+        }
+        if !super::lateral::materialized::<T>(source) {
+            validate_source_shape::<T>(source)?;
+        }
         let schema = T::record_schema();
-        let scan_root_alias = schema.root_name.unwrap_or(schema.table_name).to_string();
+        let scan_root_alias = if recursive_step {
+            source_key(source).2.to_string()
+        } else {
+            schema.root_name.unwrap_or(schema.table_name).to_string()
+        };
         validate_identifier(&scan_root_alias)?;
         let root_alias = source_alias(source, &scan_root_alias);
         validate_identifier(&root_alias)?;
@@ -66,6 +91,8 @@ impl SelectModel {
             root_alias,
             scan_root_alias,
             references,
+            lateral_fields: schema.lateral_fields,
+            outer: None,
             columns: schema.column_names,
             result_type: type_name::<T>(),
         })
@@ -84,6 +111,8 @@ impl SelectModel {
             root_alias,
             scan_root_alias,
             references: IndexMap::new(),
+            lateral_fields: Vec::new(),
+            outer: None,
             columns: Vec::new(),
             result_type: "",
         })
@@ -106,6 +135,8 @@ impl SelectModel {
             root_alias,
             scan_root_alias,
             references,
+            lateral_fields: schema.lateral_fields,
+            outer: None,
             columns: schema.column_names,
             result_type: type_name::<T>(),
         }

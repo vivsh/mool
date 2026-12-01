@@ -11,7 +11,7 @@ use super::super::handles::Var;
 use super::super::output::{HasOutputCols, IntoOutputTarget, select_assignment};
 use super::super::plan::QueryPlan;
 use super::super::set::{Set, SetOp};
-use super::super::source::{Cte, Subquery};
+use super::super::source::{Cte, RecursiveCteRef, Subquery};
 use super::super::traits::Projectable;
 use super::{All, First, One, Slice};
 use crate::QueryError;
@@ -80,6 +80,37 @@ where
         T: Projectable + 'static,
     {
         self.scope.cte_as::<T>(name)
+    }
+
+    /// Defines a read-only recursive CTE with a generated name.
+    ///
+    /// The step must read from the supplied source and return the same ordered
+    /// SQL columns as the anchor. The two queries are combined with UNION ALL.
+    /// Use a step predicate to bound recursion when needed.
+    pub fn recursive_cte<U>(self, step: impl FnOnce(&RecursiveCteRef<T>) -> All<U>) -> Cte<T>
+    where
+        T: Projectable,
+        U: Record + 'static,
+    {
+        let name = super::super::validate::generated_source_name::<T>("cte");
+        self.recursive_cte_as(&name, step)
+    }
+
+    /// Defines a named read-only recursive CTE.
+    ///
+    /// Invalid names, output shapes, and recursive steps fail at planning or
+    /// execution. The step's self-reference is already in scope.
+    pub fn recursive_cte_as<U>(
+        self,
+        name: &str,
+        step: impl FnOnce(&RecursiveCteRef<T>) -> All<U>,
+    ) -> Cte<T>
+    where
+        T: Projectable,
+        U: Record + 'static,
+    {
+        self.scope
+            .recursive_cte_as::<T, U>(name, |previous| step(previous).scope)
     }
 
     /// Converts this select executable into a subquery source.

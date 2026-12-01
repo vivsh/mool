@@ -23,6 +23,13 @@ fn derive_model_impl(
         Err(err) => return err.to_compile_error(),
     };
 
+    if parsed.fields.iter().any(|f| f.column.lateral.is_some()) {
+        return syn::Error::new_spanned(
+            &parsed.ident,
+            "lateral fields belong on a Record projection, not a Model",
+        )
+        .to_compile_error();
+    }
     let ident = &parsed.ident;
     let mut generics = parsed.generics.clone();
     let pk_fields = match primary_key_fields(&parsed) {

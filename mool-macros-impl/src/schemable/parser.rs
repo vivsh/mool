@@ -27,6 +27,7 @@ static COLUMN_KEYS: &[&str] = &[
     "sql_enum",
     "reference",
     "backref",
+    "lateral",
     "prefetch",
     "read_only",
     "skip_bind",
@@ -418,6 +419,8 @@ pub struct ColumnAttrs {
     #[darling(default)]
     pub backref: Option<MarkerSpec>,
     #[darling(default)]
+    pub lateral: Option<MarkerSpec>,
+    #[darling(default)]
     pub prefetch: Option<MarkerSpec>,
 
     #[darling(default)]
@@ -665,6 +668,32 @@ fn validate_fields(fields: &[FieldMeta]) -> Result<()> {
 fn validate_field_flags(field: &FieldMeta) -> Result<()> {
     let column = &field.column;
     validate_field_storage_flags(field)?;
+    if column.lateral.is_some()
+        && (column.skip
+            || column.flatten
+            || column.reference.is_some()
+            || column.backref.is_some()
+            || column.prefetch.is_some()
+            || column.primary_key
+            || column.json
+            || column.sql_enum
+            || column.name.is_some()
+            || column.sql_type.is_some()
+            || column.selectable.is_some()
+            || column.insertable.is_some()
+            || column.updatable.is_some()
+            || column.nullable.is_some()
+            || column.serial
+            || column.default.is_some()
+            || column.unique
+            || column.read_only
+            || column.skip_bind)
+    {
+        return Err(Error::new(
+            field_span(field),
+            "lateral fields cannot declare storage, write, or relationship attributes",
+        ));
+    }
     if column.read_only && (column.insertable == Some(true) || column.updatable == Some(true)) {
         return Err(Error::new(
             field_span(field),

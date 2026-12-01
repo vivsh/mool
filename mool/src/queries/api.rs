@@ -92,7 +92,7 @@ pub mod __private {
     pub use super::super::expr::{ColumnRef, IntoSourceColumn, in_list, not_in_list};
     pub use super::super::handles::{Column, ModelTable, Reference, Table, Var};
     pub use super::super::output::{HasOutputCols, OutputColumn, OutputSource};
-    pub use super::super::source::{ProjectedColumn, ProjectionSource};
+    pub use super::super::source::{ProjectedColumn, ProjectionSource, SubquerySource};
     pub use super::super::traits::HasCols;
     pub use super::super::traits::{IntoColumnRef, IntoTableSource, Projectable};
     pub(crate) use super::super::validate::validate_identifier;
@@ -111,6 +111,7 @@ pub mod __private {
     pub fn reference(name: &str) -> Reference {
         Reference {
             name: Arc::from(name),
+            outer: None,
         }
     }
 }

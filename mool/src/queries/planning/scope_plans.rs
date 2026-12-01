@@ -26,10 +26,10 @@ use super::super::plan::QueryPlan;
 use super::super::render::{Renderer, SelectModel};
 use super::super::scope::QueryScope;
 use super::super::set::SetOp;
-use super::super::source::{CteSource, SelectSource, Source};
+use super::super::source::{CteBody, CteSource, SelectSource, Source};
 use super::super::validate::{
     output_columns, reject_window, source_table, validate_conflict_columns, validate_expr_owners,
-    validate_identifier,
+    validate_identifier, validate_recursive_branch,
 };
 use super::super::values::WriteInput;
 use crate::QueryError;
@@ -206,12 +206,30 @@ impl QueryScope {
     where
         T: Record + 'static,
     {
+        self.select_source_with_self::<T>(name, slice, false)
+    }
+
+    fn select_source_with_self<T>(
+        &self,
+        name: &str,
+        slice: Option<(usize, usize)>,
+        recursive_step: bool,
+    ) -> Result<SelectSource, QueryError>
+    where
+        T: Record + 'static,
+    {
         validate_identifier(name)?;
         self.validate_scope_errors()?;
-        let model = SelectModel::new::<T>(&self.source)?;
-        self.validate_columns_for_select::<T>(&model)?;
+        let model = SelectModel::new_with_self::<T>(&self.source, recursive_step)?;
+        self.validate_select_columns::<T>(&model, recursive_step)?;
         Ok(SelectSource {
-            columns: output_columns(&model.columns)?,
+            columns: if model.lateral_fields.is_empty() {
+                output_columns(&model.columns)?
+            } else {
+                (0..model.columns.len())
+                    .map(|i| model.wire_name(i))
+                    .collect()
+            },
             model,
             slice,
         })
@@ -225,7 +243,39 @@ impl QueryScope {
     where
         T: Record + 'static,
     {
-        match self.select_source::<T>(name, slice) {
+        let result = self.select_source::<T>(name, slice);
+        self.defer_select_source::<T>(result, slice)
+    }
+
+    /// Allows the scoped self-reference only when it is this step's root source.
+    pub(in crate::queries) fn compose_recursive_step<T>(
+        &mut self,
+        previous: &CteSource,
+    ) -> SelectSource
+    where
+        T: Record + 'static,
+    {
+        let result = if matches!(&self.source, Source::Cte(source) if source == previous) {
+            self.select_source_with_self::<T>(&previous.data.name, None, true)
+        } else {
+            Err(QueryError::BindError(format!(
+                "recursive CTE '{}' step must start from its supplied source",
+                previous.data.name
+            )))
+        };
+        self.defer_select_source::<T>(result, None)
+    }
+
+    /// Accumulates composition errors for the next planning or execution boundary.
+    fn defer_select_source<T>(
+        &mut self,
+        result: Result<SelectSource, QueryError>,
+        slice: Option<(usize, usize)>,
+    ) -> SelectSource
+    where
+        T: Record,
+    {
+        match result {
             Ok(source) => source,
             Err(error) => {
                 self.errors.push(error);
@@ -241,6 +291,17 @@ impl QueryScope {
                     columns,
                 }
             }
+        }
+    }
+
+    pub(in crate::queries) fn validate_recursive_branch(
+        &mut self,
+        model: &SelectModel,
+        name: &str,
+        step: bool,
+    ) {
+        if let Err(error) = validate_recursive_branch(self, model, name, step) {
+            self.errors.push(error);
         }
     }
 
@@ -564,6 +625,18 @@ impl QueryScope {
     where
         T: Record + 'static,
     {
+        self.validate_select_columns::<T>(model, false)
+    }
+
+    /// Checks projection and expression ownership with an optional recursive root.
+    fn validate_select_columns<T>(
+        &self,
+        model: &SelectModel,
+        recursive_step: bool,
+    ) -> Result<(), QueryError>
+    where
+        T: Record + 'static,
+    {
         validate_output_assignments(
             &self.output_assignments,
             &model.columns,
@@ -571,7 +644,7 @@ impl QueryScope {
             type_name::<T>(),
         )?;
         self.validate_read_windows()?;
-        self.validate_ctes(Some(&model.references))?;
+        self.validate_ctes_with_self(Some(&model.references), recursive_step)?;
         let mut refs = HashSet::new();
         for key in model.references.keys() {
             refs.insert(key.as_str());
@@ -588,17 +661,17 @@ impl QueryScope {
         Ok(())
     }
 
-    fn validate_scope_errors(&self) -> Result<(), QueryError> {
+    pub(in crate::queries) fn validate_scope_errors(&self) -> Result<(), QueryError> {
         if let Some(error) = self.errors.first() {
             return Err(error.clone());
         }
         match &self.source {
-            Source::Cte(cte) => cte.data.scope.validate_scope_errors()?,
+            Source::Cte(cte) => Self::validate_cte_body_errors(&cte.data.body)?,
             Source::Subquery(subquery) => subquery.data.scope.validate_scope_errors()?,
             Source::Table(_) => {}
         }
         for cte in &self.ctes {
-            cte.data.scope.validate_scope_errors()?;
+            Self::validate_cte_body_errors(&cte.data.body)?;
         }
         for source in &self.mutation_sources {
             match source {
@@ -607,6 +680,17 @@ impl QueryScope {
             }
         }
         Ok(())
+    }
+
+    fn validate_cte_body_errors(body: &CteBody) -> Result<(), QueryError> {
+        match body {
+            CteBody::Select(select) => select.scope.validate_scope_errors(),
+            CteBody::Recursive { anchor, step } => {
+                anchor.scope.validate_scope_errors()?;
+                step.scope.validate_scope_errors()
+            }
+            CteBody::SelfReference => Ok(()),
+        }
     }
 
     /// Validates aggregate terminals (`count`/`exists`/`scalar`) over a
@@ -692,10 +776,21 @@ impl QueryScope {
         &self,
         references: Option<&IndexMap<String, ReferenceMeta>>,
     ) -> Result<(), QueryError> {
+        self.validate_ctes_with_self(references, false)
+    }
+
+    /// Treats the recursive root as implicitly registered only in the step.
+    fn validate_ctes_with_self(
+        &self,
+        references: Option<&IndexMap<String, ReferenceMeta>>,
+        recursive_step: bool,
+    ) -> Result<(), QueryError> {
         let defined = self.defined_ctes()?;
         let mut used = HashSet::new();
         let mut named_used = HashSet::new();
-        collect_source_ctes(&self.source, &mut used);
+        if !recursive_step {
+            collect_source_ctes(&self.source, &mut used);
+        }
         for source in &self.mutation_sources {
             collect_source_ctes(source, &mut used);
         }
@@ -724,7 +819,7 @@ impl QueryScope {
         Ok(defined)
     }
 
-    fn expression_nodes(&self) -> impl Iterator<Item = &ExprNode> {
+    pub(in crate::queries) fn expression_nodes(&self) -> impl Iterator<Item = &ExprNode> {
         self.filters
             .iter()
             .map(|predicate| &predicate.node)
@@ -750,7 +845,14 @@ impl QueryScope {
         values: &mut HashMap<VarId, ArgValue>,
     ) -> Result<(), QueryError> {
         for cte in &self.ctes {
-            cte.data.scope.collect_binds_into(values)?;
+            match &cte.data.body {
+                CteBody::Select(select) => select.scope.collect_binds_into(values)?,
+                CteBody::Recursive { anchor, step } => {
+                    anchor.scope.collect_binds_into(values)?;
+                    step.scope.collect_binds_into(values)?;
+                }
+                CteBody::SelfReference => {}
+            }
         }
         for source in &self.mutation_sources {
             collect_source_binds(source, values)?;

@@ -238,8 +238,14 @@ fn gen_projected_init(
 ) -> Option<proc_macro2::TokenStream> {
     if is_flatten(field) || is_reference(field) {
         let ty = option_inner_type(&field.ty).unwrap_or(&field.ty);
+        let binding = if is_reference(field) {
+            let name = column_name(field);
+            quote!(source.nested(#name))
+        } else {
+            quote!(source.clone())
+        };
         return Some(quote! {
-            #ident: <#ty as #crate_path::queries::__private::Projectable>::projected_columns(source.clone()),
+            #ident: <#ty as #crate_path::queries::__private::Projectable>::projected_columns(#binding),
         });
     }
     let name = column_name(field);

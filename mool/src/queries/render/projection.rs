@@ -18,6 +18,30 @@ impl Renderer {
                 "typed projection has no selected columns".to_string(),
             ));
         }
+        if let Some((_, _, optional)) = &model.outer {
+            if *optional {
+                sql.push_str("1 AS __mool_present, ");
+            }
+            for (i, column) in model.columns.iter().enumerate() {
+                if i != 0 {
+                    sql.push_str(", ");
+                }
+                if let Some(expr) = scope
+                    .output_assignments
+                    .iter()
+                    .find(|a| a.target.name.as_ref() == column)
+                {
+                    sql.push_str(&self.render_expr(&expr.expr, RenderMode::Select(model))?);
+                } else {
+                    sql.push_str(&self.resolve_model_column(column, model)?);
+                }
+                sql.push_str(&format!(" AS __mool_col_{i}"));
+            }
+            return Ok(());
+        }
+        if !model.lateral_fields.is_empty() {
+            return self.render_lateral_projection(scope, model, sql);
+        }
         for (idx, column) in model.columns.iter().enumerate() {
             if idx > 0 {
                 sql.push_str(", ");

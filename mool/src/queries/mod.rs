@@ -16,6 +16,7 @@ mod expr;
 mod extension;
 mod functions;
 mod handles;
+pub(crate) mod lateral;
 mod output;
 mod plan;
 mod planning;
@@ -61,6 +62,7 @@ pub use search::VectorSimilarityExt;
 pub(crate) use search::vector_expr;
 #[cfg(all(feature = "fuzzy-search", feature = "postgres"))]
 pub(crate) use search::{fuzzy_expr, fuzzy_predicate};
+pub use source::RecursiveCteRef;
 pub use source::{SourceKind, SourceMeta};
 
 /// SQL function and expression helpers for typed queries.
