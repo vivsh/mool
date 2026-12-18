@@ -975,7 +975,7 @@ dependencies = [
 
 [[package]]
 name = "mool"
-version = "0.2.17"
+version = "0.2.18"
 dependencies = [
  "chrono",
  "gaman",
@@ -1001,7 +1001,7 @@ dependencies = [
 
 [[package]]
 name = "mool-macros"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "mool-macros-impl",
  "proc-macro-crate",
@@ -1011,7 +1011,7 @@ dependencies = [
 
 [[package]]
 name = "mool-macros-impl"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "darling",
  "heck 0.4.1",

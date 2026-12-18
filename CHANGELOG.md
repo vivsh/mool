@@ -3,7 +3,7 @@
 All notable Mool changes are recorded here. The project follows Keep a
 Changelog structure and Rust semantic-versioning conventions.
 
-## Unreleased
+## 0.2.18
 
 - Add backend-independent `BoundedPage` for strict request pagination.
 - Support record-free `insert_values` and `update_values`, conditional
