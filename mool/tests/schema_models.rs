@@ -107,6 +107,34 @@ struct CatalogItem {
 }
 
 #[derive(Debug, Clone, db::Model)]
+#[table(name = "json_nullability")]
+struct JsonNullability {
+    #[column(primary_key)]
+    id: i64,
+    #[column(json)]
+    optional_metadata: Option<JsonMetadata>,
+    #[column(json)]
+    required_metadata: serde_json::Value,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+struct JsonMetadata {
+    label: String,
+}
+
+/// Verifies that a JSON annotation does not obscure the Rust field's SQL nullability.
+#[test]
+fn model_schema_preserves_json_nullability() {
+    let table = <JsonNullability as db::schema::IntoTable>::into_table(&active_dialect());
+    assert!(col(&table, "optional_metadata").nullable);
+    assert!(!col(&table, "required_metadata").nullable);
+    assert_eq!(
+        col(&table, "optional_metadata").col_type,
+        col(&table, "required_metadata").col_type
+    );
+}
+
+#[derive(Debug, Clone, db::Model)]
 #[table(name = "extension_rows")]
 struct ExtensionRow {
     #[column(primary_key)]

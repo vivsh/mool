@@ -29,7 +29,7 @@ use super::super::set::SetOp;
 use super::super::source::{CteBody, CteSource, SelectSource, Source};
 use super::super::validate::{
     output_columns, reject_window, source_table, validate_conflict_columns, validate_expr_owners,
-    validate_identifier, validate_recursive_branch,
+    validate_guard_owners, validate_identifier, validate_recursive_branch,
 };
 use super::super::values::WriteInput;
 use crate::QueryError;
@@ -375,6 +375,7 @@ impl QueryScope {
         let columns = insert_columns::<T>()?;
         validate_bind_columns(table, &columns)?;
         let mode = resolve_batch_insert_mode::<T>(mode, table, &columns)?;
+        let binds = self.batch_insert_binds(&mode)?;
         let prebound_count =
             row_count
                 .checked_mul(columns.len())
@@ -384,11 +385,27 @@ impl QueryScope {
                 })?;
         let mut renderer = Renderer::with_prebound(dialect, prebound_count);
         let sql = renderer.render_batch_insert(self, &columns, row_count, &mode, returning)?;
-        let plan = match returning {
-            Some(model) => self.finish_returning(renderer, sql, model)?,
-            None => finish_plan(renderer.plan(sql, None, self.collect_binds()?))?,
-        };
-        Ok(plan)
+        finish_plan(renderer.plan(sql, returning.map(|model| model.result_type), binds))
+    }
+
+    /// Guards live on the executable, not in query filters, but participate in
+    /// the same expression validation and nested variable collection.
+    fn batch_insert_binds(
+        &self,
+        mode: &BatchInsertMode,
+    ) -> Result<HashMap<VarId, ArgValue>, QueryError> {
+        let mut binds = self.collect_binds()?;
+        if let BatchInsertMode::Upsert {
+            update_predicate: Some(guard),
+            ..
+        } = mode
+        {
+            reject_window(&guard.node, "ON CONFLICT DO UPDATE WHERE")?;
+            validate_guard_owners(&guard.node, &self.source)?;
+            self.validate_ctes_with_self(None, false, Some(&guard.node))?;
+            collect_expr_binds(&guard.node, &mut binds)?;
+        }
+        Ok(binds)
     }
 
     pub(in crate::queries) fn plan_batch_update_with_args<T>(
@@ -524,12 +541,22 @@ impl QueryScope {
         let columns = insert_columns::<T>()?;
         validate_bind_columns(table, &columns)?;
         let mode = resolve_batch_insert_mode::<T>(mode, table, &columns)?;
+        let binds = self.batch_insert_binds(&mode)?;
         let mut renderer = Renderer::with_prebound(dialect, columns.len());
         let sql = renderer.render_batch_unnest(self, &columns, &mode, returning)?;
-        match returning {
-            Some(model) => self.finish_returning(renderer, sql, model),
-            None => finish_plan(renderer.plan(sql, None, self.collect_binds()?)),
+        let plan =
+            finish_plan(renderer.plan(sql, returning.map(|model| model.result_type), binds))?;
+        // Chunking cannot reduce the array count or the fixed guard/RETURNING binds.
+        if plan.total_bind_count > crate::backend::PARAMETER_LIMIT {
+            return Err(QueryError::BatchTooLarge {
+                operation: "PostgreSQL UNNEST",
+                rows: row_count,
+                columns: columns.len(),
+                required_parameters: plan.total_bind_count,
+                parameter_limit: crate::backend::PARAMETER_LIMIT,
+            });
         }
+        Ok(plan)
     }
 
     pub(in crate::queries) fn plan_insert_returning<W>(
@@ -644,7 +671,7 @@ impl QueryScope {
             type_name::<T>(),
         )?;
         self.validate_read_windows()?;
-        self.validate_ctes_with_self(Some(&model.references), recursive_step)?;
+        self.validate_ctes_with_self(Some(&model.references), recursive_step, None)?;
         let mut refs = HashSet::new();
         for key in model.references.keys() {
             refs.insert(key.as_str());
@@ -776,7 +803,7 @@ impl QueryScope {
         &self,
         references: Option<&IndexMap<String, ReferenceMeta>>,
     ) -> Result<(), QueryError> {
-        self.validate_ctes_with_self(references, false)
+        self.validate_ctes_with_self(references, false, None)
     }
 
     /// Treats the recursive root as implicitly registered only in the step.
@@ -784,6 +811,7 @@ impl QueryScope {
         &self,
         references: Option<&IndexMap<String, ReferenceMeta>>,
         recursive_step: bool,
+        extra: Option<&ExprNode>,
     ) -> Result<(), QueryError> {
         let defined = self.defined_ctes()?;
         let mut used = HashSet::new();
@@ -801,7 +829,7 @@ impl QueryScope {
                 }
             }
         }
-        for node in self.expression_nodes() {
+        for node in self.expression_nodes().chain(extra) {
             collect_expr_ctes(node, &mut used);
         }
         validate_cte_usage(&defined, &used, &named_used)

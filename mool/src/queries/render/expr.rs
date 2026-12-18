@@ -9,6 +9,7 @@ use super::super::extension::CustomExpressionSpec;
 use super::super::extension::ExprRenderCtx;
 use super::super::handles::{ColumnOwner, Table};
 use super::super::source::Source;
+use super::super::validate::validate_conflict_columns;
 use super::super::validate::{
     is_model_root, reject_recursive_mutation, source_alias, source_table, validate_identifier,
     validate_reference, validate_source_identity, validate_table_source,
@@ -39,6 +40,16 @@ impl Renderer {
     ) -> Result<String, QueryError> {
         match node {
             ExprNode::Column(column) => self.render_column(column, mode),
+            #[cfg(any(feature = "postgres", feature = "sqlite"))]
+            ExprNode::Excluded(column) => {
+                let RenderMode::ConflictUpdate(table) = mode else {
+                    return Err(QueryError::BindError(
+                        "EXCLUDED is only available in an update_if predicate".into(),
+                    ));
+                };
+                validate_conflict_columns(std::slice::from_ref(column), table)?;
+                Ok(format!("EXCLUDED.{}", column.name))
+            }
             ExprNode::Value(value) => self.render_value(value),
             ExprNode::Binary { left, op, right } => self.render_binary(left, op, right, mode),
             ExprNode::Unary { op, expr } => Ok(format!("{op} ({})", self.render_expr(expr, mode)?)),
@@ -110,7 +121,7 @@ impl Renderer {
                 super::super::render_window::render_over(self, expr, window, mode)
             }
             ExprNode::InSource { left, source } => {
-                if matches!(mode, RenderMode::MutationRoot { .. }) {
+                if !matches!(mode, RenderMode::Select(_)) {
                     reject_recursive_mutation(&source.source, self.dialect())?;
                 }
                 Ok(format!(
@@ -406,6 +417,9 @@ impl Renderer {
     ) -> Result<String, QueryError> {
         match mode {
             RenderMode::Select(model) => self.resolve_model_column(column, model),
+            RenderMode::ConflictUpdate(_) => Err(QueryError::BindError(
+                "relation correlation is unavailable in an update_if predicate".into(),
+            )),
             RenderMode::MutationRoot { source, .. } => {
                 let table = source_table(source)?;
                 let root = table.data.name.as_ref();
@@ -449,6 +463,14 @@ impl Renderer {
     ) -> Result<String, QueryError> {
         validate_identifier(&column.name)?;
         match (mode, &column.owner) {
+            (RenderMode::ConflictUpdate(table), _) => {
+                validate_conflict_columns(std::slice::from_ref(column), table)?;
+                Ok(format!(
+                    "{}.{}",
+                    super::write::conflict_target_name(table),
+                    column.name
+                ))
+            }
             (RenderMode::Select(model), ColumnOwner::OuterRoot(id)) => {
                 let (_, alias, _) = model
                     .outer

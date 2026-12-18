@@ -8,6 +8,15 @@ use super::super::values::WriteSlot;
 use super::{RenderMode, Renderer};
 use crate::QueryError;
 
+/// Avoids shadowing the backend's `EXCLUDED` pseudo-table.
+pub(super) fn conflict_target_name(table: &super::super::handles::Table) -> &str {
+    if table.data.name.eq_ignore_ascii_case("excluded") {
+        "__mool_upsert_target"
+    } else {
+        &table.data.name
+    }
+}
+
 impl Renderer {
     pub(super) fn render_values_grid(&self, rows: usize, cols: usize, sql: &mut String) {
         for row in 0..rows {
@@ -70,10 +79,14 @@ impl Renderer {
     }
 
     pub(super) fn render_upsert_selected(
-        &self,
+        &mut self,
         columns: &[String],
         conflict: &[ColumnRef],
         selected: Option<&[ColumnRef]>,
+        guard: Option<(
+            &super::super::handles::Table,
+            &super::super::expr::Predicate,
+        )>,
         sql: &mut String,
     ) -> Result<(), QueryError> {
         let defaults = upsert_update_columns(columns, conflict)?;
@@ -81,6 +94,11 @@ impl Renderer {
             Some(selected) => selected.iter().map(|column| column.name.as_ref()).collect(),
             None => defaults,
         };
+        if guard.is_some() && update_columns.is_empty() {
+            return Err(QueryError::BindError(
+                "update_if requires at least one conflict update column".into(),
+            ));
+        }
         self.dialect_renderer
             .validate_feature(DialectFeature::Upsert)?;
         sql.push_str(
@@ -88,6 +106,10 @@ impl Renderer {
                 .dialect_renderer
                 .render_upsert(conflict, &update_columns)?,
         );
+        if let Some((table, predicate)) = guard {
+            sql.push_str(" WHERE ");
+            sql.push_str(&self.render_expr(&predicate.node, RenderMode::ConflictUpdate(table))?);
+        }
         Ok(())
     }
 

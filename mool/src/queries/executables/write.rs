@@ -313,13 +313,17 @@ where
         self
     }
 
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    /// Updates a conflicting row only when this predicate is true. Repeated guards are ANDed.
+    pub fn update_if(mut self, predicate: super::super::expr::Predicate) -> Self {
+        super::super::batch::append_update_predicate(&mut self.update_predicate, predicate);
+        self
+    }
+
     /// Returns every statement plan and its input row range.
     pub fn plans(&self) -> Result<BatchPlan, QueryError> {
-        let columns = T::record_insert_column_names().len();
-        let ranges = self
-            .policy
-            .ranges("batch upsert", self.rows.len(), columns)?;
         let mode = self.mode();
+        let ranges = self.ranges(&mode)?;
         let mut statements = Vec::with_capacity(ranges.len());
         for range in ranges {
             let plan = self.scope.plan_batch_insert_mode::<T>(
@@ -348,6 +352,7 @@ where
             rows: self.rows.to_vec(),
             conflict: self.conflict,
             update_columns: self.update_columns,
+            update_predicate: self.update_predicate,
             policy: self.policy,
         }
     }
@@ -357,11 +362,8 @@ where
     where
         S: DbSession,
     {
-        let columns = T::record_insert_column_names().len();
-        let ranges = self
-            .policy
-            .ranges("batch upsert", self.rows.len(), columns)?;
         let mode = self.mode();
+        let ranges = self.ranges(&mode)?;
         let mut affected = 0_u64;
         for range in ranges {
             let (plan, args) = self.scope.plan_batch_insert_mode_with_args(
@@ -378,10 +380,26 @@ where
         Ok(affected)
     }
 
+    /// Reserves predicate parameters before splitting the input into batches.
+    fn ranges(&self, mode: &BatchInsertMode) -> Result<Vec<std::ops::Range<usize>>, QueryError> {
+        let width = T::record_insert_column_names().len();
+        let overhead = if mode.has_update_predicate() && !self.rows.is_empty() {
+            let sample =
+                self.scope
+                    .plan_batch_insert_mode::<T>(1, Dialect::active(), mode, None)?;
+            fixed_parameter_count(&sample, width)?
+        } else {
+            0
+        };
+        self.policy
+            .ranges_with_overhead("batch upsert", self.rows.len(), width, overhead)
+    }
+
     pub(super) fn mode(&self) -> BatchInsertMode {
         BatchInsertMode::Upsert {
             conflict: self.conflict.clone(),
             update_columns: self.update_columns.clone(),
+            update_predicate: self.update_predicate.clone(),
         }
     }
 }

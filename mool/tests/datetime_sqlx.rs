@@ -9,6 +9,95 @@ struct LiveMoment {
     happened_at: chrono::DateTime<chrono::Utc>,
 }
 
+#[cfg(feature = "postgres")]
+#[derive(db::Record)]
+struct MomentPatch {
+    happened_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Observes a PostgreSQL lock wait before sampling the database clock and writing it.
+#[cfg(feature = "postgres")]
+#[sqlx::test]
+#[ignore = "run through scripts/integration-tests.sh"]
+async fn postgres_samples_database_clock_after_lock_wait(
+    pool: db::backend::Pool,
+) -> Result<(), db::DbError> {
+    use std::time::Duration;
+
+    let mut pool = db::DbPool::from_pool(pool);
+    pool.execute(statement(create_table_sql())?).await?;
+    insert_fixture(&mut pool, chrono::DateTime::UNIX_EPOCH).await?;
+    let mut observer = pool.clone();
+    let mut holder = pool.begin().await?;
+    let mut waiter = pool.begin().await?;
+    let holder_pid = holder
+        .fetch_scalar::<i32>(statement("SELECT pg_backend_pid()")?)
+        .await?;
+    let waiter_pid = waiter
+        .fetch_scalar::<i32>(statement("SELECT pg_backend_pid()")?)
+        .await?;
+    let table = LiveMoment::table();
+    let row = || db::from(&table).filter(table.id.eq(db::val(1_i64)));
+    row()
+        .for_update()
+        .one::<LiveMoment>()
+        .exec(&mut holder)
+        .await?;
+
+    let write_after_lock = async {
+        row()
+            .for_update()
+            .one::<LiveMoment>()
+            .exec(&mut waiter)
+            .await?;
+        let happened_at = row()
+            .scalar(db::funcs::postgres::datetime::clock_timestamp())
+            .exec(&mut waiter)
+            .await?;
+        row()
+            .update(&MomentPatch { happened_at })
+            .exec(&mut waiter)
+            .await?;
+        waiter.commit().await?;
+        Ok::<_, db::DbError>(happened_at)
+    };
+    let release_after_wait = async {
+        loop {
+            let blocked = observer
+                .fetch_scalar::<bool>(
+                    db::query("SELECT :holder = ANY(pg_blocking_pids(:waiter))")
+                        .bind("holder", holder_pid)
+                        .bind("waiter", waiter_pid)
+                        .to_statement()?,
+                )
+                .await?;
+            if blocked {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let before_release = holder
+            .fetch_scalar::<chrono::DateTime<chrono::Utc>>(statement("SELECT clock_timestamp()")?)
+            .await?;
+        holder.commit().await?;
+        Ok::<_, db::DbError>(before_release)
+    };
+    let (written, before_release) = tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::try_join!(write_after_lock, release_after_wait)
+    })
+    .await
+    .expect("observe and release a real PostgreSQL row lock wait")?;
+    assert!(
+        written >= before_release,
+        "write used a timestamp from before lock release"
+    );
+    assert_eq!(
+        row().one::<LiveMoment>().exec(&mut pool).await?.happened_at,
+        written
+    );
+    Ok(())
+}
+
 /// Verifies generated datetime SQL executes with stable values and SQLx decoding.
 #[sqlx::test]
 #[ignore = "run through scripts/integration-tests.sh"]

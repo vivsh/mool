@@ -5,6 +5,31 @@ Changelog structure and Rust semantic-versioning conventions.
 
 ## Unreleased
 
+## 0.2.17
+
+### Added
+
+- PostgreSQL and SQLite conditional upserts with `.update_if(...)` and typed
+  `db::excluded(&column)`. Repeated guards combine with `AND`.
+- Configure pool acquisition, idle time and connection lifetime with
+  `acquire_ms`, `idle_ms` and `lifetime_ms` in database URLs.
+
+### Changed
+
+- Breaking: `ManagedRecord::managed_values()` now returns
+  `BTreeMap<String, ManagedValue>` using Gaman 0.3.40. JSON-annotated seeds
+  distinguish SQL NULL, JSON null, and the JSON string `"null"`.
+- Breaking: exhaustive `DbConf` literals must include `acquire_timeout_ms`,
+  `idle_timeout_ms` and `max_lifetime_ms`. Omit them in serialized configs
+  or use `None` to retain the pool defaults.
+- Nullable JSON fields now store `None` as SQL NULL. Existing JSON null
+  documents are not migrated. Audit legacy values before upgrading.
+
+### Fixed
+
+- Validate conditional upsert guard ownership, CTE references, nested bindings,
+  and the full PostgreSQL `UNNEST` parameter budget before execution.
+
 ## 0.2.16
 
 ### Added

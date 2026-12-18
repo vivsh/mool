@@ -50,6 +50,8 @@ pub(crate) use expr::FuzzyOperation;
 pub(crate) use expr::TextQueryMode;
 #[cfg(all(feature = "vector", feature = "postgres"))]
 pub(crate) use expr::VectorOperation;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub use expr::excluded;
 pub use expr::{ColumnRef, Expr, IntoExpr};
 pub(crate) use expr::{many_to_many_exists, relation_aggregate, relation_exists};
 pub use extension::{DbExpression, DbFunction, ExprRenderCtx, FunctionArgs, IntoFunctionArgs};

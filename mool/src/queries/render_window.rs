@@ -12,7 +12,7 @@ pub(super) fn render_over(
     window: &WindowSpec,
     mode: RenderMode<'_>,
 ) -> Result<String, QueryError> {
-    if matches!(mode, RenderMode::MutationRoot { .. }) {
+    if !matches!(mode, RenderMode::Select(_)) {
         return Err(QueryError::BindError(
             "window functions are not allowed in mutation statements".to_string(),
         ));

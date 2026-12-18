@@ -1,9 +1,10 @@
 //! Executable type definitions.
 
 use std::marker::PhantomData;
+use std::sync::Arc;
 
 use super::super::batch::{BatchPolicy, InsertConflict};
-use super::super::expr::{ColumnRef, ExprNode};
+use super::super::expr::{ColumnRef, ExprNode, Predicate};
 use super::super::scope::{QueryScope, ReturningScope};
 
 /// Fetch-all executable produced by `all::<T>()`.
@@ -84,6 +85,7 @@ pub struct BatchUpsert<'a, T> {
     pub(in crate::queries) rows: &'a [T],
     pub(in crate::queries) conflict: Vec<ColumnRef>,
     pub(in crate::queries) update_columns: Option<Vec<ColumnRef>>,
+    pub(in crate::queries) update_predicate: Option<Arc<Predicate>>,
     pub(in crate::queries) policy: BatchPolicy,
 }
 
@@ -121,6 +123,7 @@ pub struct OwnedBatchUpsert<T> {
     pub(in crate::queries) rows: Vec<T>,
     pub(in crate::queries) conflict: Vec<ColumnRef>,
     pub(in crate::queries) update_columns: Option<Vec<ColumnRef>>,
+    pub(in crate::queries) update_predicate: Option<Arc<Predicate>>,
     pub(in crate::queries) policy: BatchPolicy,
 }
 
@@ -163,6 +166,7 @@ pub struct ReturningBatchUpsert<'a, R, T> {
     pub(in crate::queries) rows: &'a [T],
     pub(in crate::queries) conflict: Vec<ColumnRef>,
     pub(in crate::queries) update_columns: Option<Vec<ColumnRef>>,
+    pub(in crate::queries) update_predicate: Option<Arc<Predicate>>,
     pub(in crate::queries) policy: BatchPolicy,
 }
 

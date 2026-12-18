@@ -199,6 +199,8 @@ fn validate_recursive_expression(node: &ExprNode, step: bool) -> Result<(), Quer
     let validate = |expr: &ExprNode| validate_recursive_expression(expr, step);
     match node {
         ExprNode::Column(_) | ExprNode::Value(_) => Ok(()),
+        #[cfg(any(feature = "postgres", feature = "sqlite"))]
+        ExprNode::Excluded(_) => Ok(()),
         ExprNode::Binary { left, right, .. } | ExprNode::Bool { left, right, .. } => {
             validate(left)?;
             validate(right)
@@ -382,6 +384,8 @@ fn scope_has_recursive_cte(scope: &QueryScope) -> bool {
 fn expr_has_recursive_cte(node: &ExprNode) -> bool {
     match node {
         ExprNode::Column(_) | ExprNode::Value(_) => false,
+        #[cfg(any(feature = "postgres", feature = "sqlite"))]
+        ExprNode::Excluded(_) => false,
         ExprNode::Binary { left, right, .. } | ExprNode::Bool { left, right, .. } => {
             expr_has_recursive_cte(left) || expr_has_recursive_cte(right)
         }
@@ -445,35 +449,77 @@ pub(super) fn validate_expr_owners(
     root_alias: Option<&str>,
     allow_references: bool,
 ) -> Result<(), QueryError> {
-    match node {
-        ExprNode::Column(column) => {
+    check_owners(
+        node,
+        source,
+        references,
+        root_alias,
+        allow_references,
+        false,
+    )
+}
+
+/// A conflict predicate has one physical target and its proposed row.
+pub(super) fn validate_guard_owners(node: &ExprNode, source: &Source) -> Result<(), QueryError> {
+    check_owners(node, source, None, None, false, true)
+}
+
+fn check_owners(
+    node: &ExprNode,
+    source: &Source,
+    references: Option<&HashSet<&str>>,
+    root_alias: Option<&str>,
+    allow_references: bool,
+    conflict: bool,
+) -> Result<(), QueryError> {
+    let visit = |node: &ExprNode| {
+        check_owners(
+            node,
+            source,
+            references,
+            root_alias,
+            allow_references,
+            conflict,
+        )
+    };
+    let column_owner = |column: &ColumnRef| {
+        if conflict {
+            validate_conflict_columns(std::slice::from_ref(column), source_table(source)?)
+        } else {
             validate_column_owner(column, source, references, root_alias, allow_references)
         }
+    };
+    match node {
+        #[cfg(any(feature = "postgres", feature = "sqlite"))]
+        ExprNode::Excluded(column) if conflict => column_owner(column),
+        #[cfg(any(feature = "postgres", feature = "sqlite"))]
+        ExprNode::Excluded(_) => Err(QueryError::BindError(
+            "EXCLUDED is only available in an update_if predicate".into(),
+        )),
+        ExprNode::Column(column) => column_owner(column),
         ExprNode::Value(_) => Ok(()),
         ExprNode::Binary { left, right, .. } | ExprNode::Bool { left, right, .. } => {
-            validate_expr_owners(left, source, references, root_alias, allow_references)?;
-            validate_expr_owners(right, source, references, root_alias, allow_references)
+            visit(left)?;
+            visit(right)
         }
-        ExprNode::Unary { expr, .. } | ExprNode::NullCheck { expr, .. } => {
-            validate_expr_owners(expr, source, references, root_alias, allow_references)
-        }
+        ExprNode::Unary { expr, .. } | ExprNode::NullCheck { expr, .. } => visit(expr),
         ExprNode::Between {
             expr, lower, upper, ..
         } => {
-            validate_expr_owners(expr, source, references, root_alias, allow_references)?;
-            validate_expr_owners(lower, source, references, root_alias, allow_references)?;
-            validate_expr_owners(upper, source, references, root_alias, allow_references)
+            visit(expr)?;
+            visit(lower)?;
+            visit(upper)
         }
         ExprNode::Function { args, .. } | ExprNode::Custom { args, .. } => {
             for arg in args {
-                validate_expr_owners(arg, source, references, root_alias, allow_references)?;
+                visit(arg)?;
             }
             Ok(())
         }
         #[cfg(feature = "text-search")]
         ExprNode::TextSearch { table, query, .. } => {
             validate_table_source(table, source)?;
-            validate_expr_owners(query, source, references, root_alias, allow_references)
+            visit(query)
         }
         #[cfg(feature = "fuzzy-search")]
         ExprNode::Fuzzy {
@@ -482,30 +528,33 @@ pub(super) fn validate_expr_owners(
             threshold,
             ..
         } => {
-            validate_column_owner(column, source, references, root_alias, allow_references)?;
-            validate_expr_owners(query, source, references, root_alias, allow_references)?;
+            column_owner(column)?;
+            visit(query)?;
             if let Some(threshold) = threshold {
-                validate_expr_owners(threshold, source, references, root_alias, allow_references)?;
+                visit(threshold)?;
             }
             Ok(())
         }
         #[cfg(feature = "vector")]
         ExprNode::VectorDistance { column, query, .. } => {
-            validate_column_owner(column, source, references, root_alias, allow_references)?;
-            validate_expr_owners(query, source, references, root_alias, allow_references)
+            column_owner(column)?;
+            visit(query)
         }
         ExprNode::Over { expr, window } => {
-            validate_expr_owners(expr, source, references, root_alias, allow_references)?;
+            visit(expr)?;
             validate_window_owners(window, source, references, root_alias, allow_references)
         }
         ExprNode::InSource { left, source: rhs } => {
-            validate_expr_owners(left, source, references, root_alias, allow_references)?;
+            visit(left)?;
+            if let Source::Subquery(query) = &rhs.source {
+                query.data.scope.validate_scope_errors()?;
+            }
             validate_source_column(rhs)
         }
         ExprNode::InList { left, values, .. } => {
-            validate_expr_owners(left, source, references, root_alias, allow_references)?;
+            visit(left)?;
             for value in values {
-                validate_expr_owners(value, source, references, root_alias, allow_references)?;
+                visit(value)?;
             }
             Ok(())
         }
@@ -555,6 +604,8 @@ pub(super) fn contains_window(node: &ExprNode) -> bool {
             None => false,
         },
         ExprNode::Column(_) | ExprNode::Value(_) => false,
+        #[cfg(any(feature = "postgres", feature = "sqlite"))]
+        ExprNode::Excluded(_) => false,
     }
 }
 

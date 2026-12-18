@@ -576,9 +576,9 @@ dependencies = [
 
 [[package]]
 name = "gaman"
-version = "0.3.39"
+version = "0.3.40"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d8241c67ff9274739181a2a4959cbfa14f776042f60c88da1f3d8f6c8e20a9b1"
+checksum = "3b73592539d81cb12415773e12e38093779fdb7bb4e2c3ce1d87573869957d05"
 dependencies = [
  "gaman-core",
  "libsqlite3-sys",
@@ -592,9 +592,9 @@ dependencies = [
 
 [[package]]
 name = "gaman-core"
-version = "0.3.39"
+version = "0.3.40"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a51e3723bb21489b3b7c07b99c817ee230fc4f11a890248751a47ac21edd237"
+checksum = "e72fe76f4a36783e84df7a7cd9a5d2763208a36c5730424947cd26db08d121c6"
 dependencies = [
  "chrono",
  "serde",
@@ -975,7 +975,7 @@ dependencies = [
 
 [[package]]
 name = "mool"
-version = "0.2.16"
+version = "0.2.17"
 dependencies = [
  "chrono",
  "gaman",
@@ -1001,7 +1001,7 @@ dependencies = [
 
 [[package]]
 name = "mool-macros"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "mool-macros-impl",
  "proc-macro-crate",
@@ -1011,7 +1011,7 @@ dependencies = [
 
 [[package]]
 name = "mool-macros-impl"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "darling",
  "heck 0.4.1",
@@ -1615,10 +1615,11 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash",
  "indexmap",
  "itoa",
  "memchr",

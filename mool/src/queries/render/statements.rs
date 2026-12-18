@@ -64,7 +64,7 @@ impl Renderer {
         let mut sql = String::new();
         self.render_with(scope, &mut sql)?;
         sql.push_str("INSERT INTO ");
-        self.render_insert_head(scope, &parts.columns, &mut sql)?;
+        self.render_insert_head(scope, &parts.columns, false, &mut sql)?;
         sql.push_str(" VALUES (");
         self.render_write_slots(scope, &parts.slots, &mut sql)?;
         sql.push(')');
@@ -92,7 +92,7 @@ impl Renderer {
             BatchInsertMode::IgnoreErrors => "INSERT IGNORE INTO ",
             _ => "INSERT INTO ",
         });
-        self.render_insert_head(scope, columns, &mut sql)?;
+        self.render_insert_head(scope, columns, mode.has_update_predicate(), &mut sql)?;
         sql.push_str(" VALUES ");
         self.render_values_grid(rows, columns.len(), &mut sql);
         self.render_batch_insert_tail(scope, columns, mode, returning, &mut sql)?;
@@ -113,7 +113,7 @@ impl Renderer {
             ));
         }
         let mut sql = String::from("INSERT INTO ");
-        self.render_insert_head(scope, columns, &mut sql)?;
+        self.render_insert_head(scope, columns, mode.has_update_predicate(), &mut sql)?;
         sql.push_str(" SELECT ");
         for (index, column) in columns.iter().enumerate() {
             if index > 0 {
@@ -537,10 +537,15 @@ impl Renderer {
         &self,
         scope: &QueryScope,
         columns: &[String],
+        conditional: bool,
         sql: &mut String,
     ) -> Result<(), QueryError> {
         let table = source_table(&scope.source)?;
         sql.push_str(&self.render_table_name(table)?);
+        if conditional && table.data.name.eq_ignore_ascii_case("excluded") {
+            sql.push_str(" AS ");
+            sql.push_str(super::write::conflict_target_name(table));
+        }
         sql.push_str(" (");
         sql.push_str(&columns.join(", "));
         sql.push(')');
@@ -583,7 +588,20 @@ impl Renderer {
             BatchInsertMode::Upsert {
                 conflict,
                 update_columns,
-            } => self.render_upsert_selected(columns, conflict, update_columns.as_deref(), sql)?,
+                update_predicate,
+            } => {
+                let guard = update_predicate
+                    .as_deref()
+                    .map(|predicate| Ok::<_, QueryError>((source_table(&scope.source)?, predicate)))
+                    .transpose()?;
+                self.render_upsert_selected(
+                    columns,
+                    conflict,
+                    update_columns.as_deref(),
+                    guard,
+                    sql,
+                )?;
+            }
         }
         self.render_returning(scope, returning, sql)
     }

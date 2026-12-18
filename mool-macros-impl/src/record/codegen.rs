@@ -287,7 +287,7 @@ fn gen_managed_record_impl(
             fn managed_values(
                 &self,
             ) -> Result<
-                ::std::collections::BTreeMap<::std::string::String, #crate_path::serde_json::Value>,
+                ::std::collections::BTreeMap<::std::string::String, #crate_path::ManagedValue>,
                 #crate_path::ManagedRecordError,
             > {
                 let mut values = ::std::collections::BTreeMap::new();
@@ -342,10 +342,15 @@ fn managed_value_statement(
         .as_ref()
         .map(|name| name.value())
         .or_else(|| field.ident.as_ref().map(ToString::to_string))?;
+    let json_document = match (is_json(field), is_option(ty)) {
+        (true, true) => quote! { self.#ident.is_some() },
+        (true, false) => quote! { true },
+        (false, _) => quote! { false },
+    };
     Some(quote! {
         {
             let column = #column.to_string();
-            let value = #crate_path::__private::managed_row_value(&self.#ident, &column)?;
+            let value = #crate_path::__private::managed_row_value(&self.#ident, &column, #json_document)?;
             if values.insert(column.clone(), value).is_some() {
                 return Err(#crate_path::ManagedRecordError::DuplicateColumn { column });
             }
@@ -445,13 +450,10 @@ fn gen_batch_columns(
                 }
             });
         } else if is_json(field) {
-            types.push(quote! { ::std::vec::Vec<::serde_json::Value> });
+            let (storage, encode) = gen_json_encode(field, quote! { row.#ident }, crate_path);
+            types.push(quote! { ::std::vec::Vec<#storage> });
             values.push(quote! {
-                rows.iter()
-                    .map(|row| {
-                        ::serde_json::to_value(&row.#ident)
-                            .map_err(|error| #crate_path::sqlx::Error::Decode(Box::new(error)))
-                    })
+                rows.iter().map(|row| #encode)
                     .collect::<Result<::std::vec::Vec<_>, _>>()?
             });
         } else {
@@ -501,7 +503,7 @@ fn gen_field_initializers(
                 crate_path,
             )
         } else if is_json(field) {
-            gen_json_init(ident, crate_path)
+            gen_json_init(ident, field, crate_path)
         } else {
             gen_scalar_init(ident)
         };
@@ -776,15 +778,77 @@ fn gen_optional_reference_init(
 /// Generate initialization for JSON-deserialized field.
 fn gen_json_init(
     ident: &syn::Ident,
+    field: &FieldMeta,
     crate_path: &proc_macro2::TokenStream,
 ) -> proc_macro2::TokenStream {
+    let decode = gen_json_decode(field, quote! { *start_idx }, crate_path);
     quote! {
         #ident: {
-            let json_val: ::serde_json::Value = row.try_get(*start_idx)?;
+            let value = #decode;
             *start_idx += 1;
-            ::serde_json::from_value(json_val)
-                .map_err(|e| #crate_path::sqlx::Error::Decode(Box::new(e)))?
+            value
         },
+    }
+}
+
+/// Keeps nullability outside the JSON document in the SQLx storage type.
+fn gen_json_storage(
+    field: &FieldMeta,
+    path: &proc_macro2::TokenStream,
+) -> proc_macro2::TokenStream {
+    if is_option(&field.ty) {
+        quote! { ::core::option::Option<#path::serde_json::Value> }
+    } else {
+        quote! { #path::serde_json::Value }
+    }
+}
+
+/// Encodes the same storage type for scalar binds and PostgreSQL arrays.
+fn gen_json_encode(
+    field: &FieldMeta,
+    value: proc_macro2::TokenStream,
+    path: &proc_macro2::TokenStream,
+) -> (proc_macro2::TokenStream, proc_macro2::TokenStream) {
+    let encode = if is_option(&field.ty) {
+        quote! { #value.as_ref().map(#path::serde_json::to_value).transpose() }
+    } else {
+        quote! { #path::serde_json::to_value(&#value) }
+    };
+    let storage = gen_json_storage(field, path);
+    (
+        storage,
+        quote! { #encode.map_err(|error| #path::sqlx::Error::Encode(Box::new(error))) },
+    )
+}
+
+/// Reads SQL NULL before deserializing the inner JSON payload.
+fn gen_json_decode(
+    field: &FieldMeta,
+    index: proc_macro2::TokenStream,
+    path: &proc_macro2::TokenStream,
+) -> proc_macro2::TokenStream {
+    let storage = gen_json_storage(field, path);
+    let decode = if is_option(&field.ty) {
+        quote! { value.map(#path::serde_json::from_value).transpose() }
+    } else {
+        quote! { #path::serde_json::from_value(value) }
+    };
+    quote! {{
+        let value: #storage = row.try_get(#index)?;
+        #decode.map_err(|error| #path::sqlx::Error::Decode(Box::new(error)))?
+    }}
+}
+
+/// Binds one JSON field through the same mapping for full and selected writes.
+fn gen_bind_json(
+    field: &FieldMeta,
+    ident: &syn::Ident,
+    path: &proc_macro2::TokenStream,
+) -> proc_macro2::TokenStream {
+    let (storage, encode) = gen_json_encode(field, quote! { self.#ident }, path);
+    quote! {
+        let value: #storage = #encode?;
+        #path::sqlx::Arguments::add(args, value).map_err(#path::sqlx::Error::Encode)?;
     }
 }
 
@@ -914,14 +978,8 @@ fn gen_bind_statements(
                 });
             }
             if is_json(field) {
-                return Some(quote! {
-                    {
-                        let value = ::serde_json::to_value(&self.#ident)
-                            .map_err(|err| #crate_path::sqlx::Error::Decode(Box::new(err)))?;
-                        #crate_path::sqlx::Arguments::add(args, value)
-                            .map_err(#crate_path::sqlx::Error::Decode)?;
-                    }
-                });
+                let bind = gen_bind_json(field, ident, crate_path);
+                return Some(quote! {{ #bind }});
             }
             Some(quote! {
                 {
@@ -972,13 +1030,9 @@ fn gen_bind_selected_arms(
                 .map(|lit| lit.value())
                 .or_else(|| field.ident.as_ref().map(|ident| ident.to_string()))?;
             if is_json(field) {
+                let bind = gen_bind_json(field, ident, crate_path);
                 return Some(quote! {
-                    #col_name => {
-                        let value = ::serde_json::to_value(&self.#ident)
-                            .map_err(|err| #crate_path::sqlx::Error::Decode(Box::new(err)))?;
-                        #crate_path::sqlx::Arguments::add(args, value)
-                            .map_err(#crate_path::sqlx::Error::Decode)?;
-                    }
+                    #col_name => { #bind }
                 });
             }
             Some(quote! {
@@ -1032,13 +1086,8 @@ fn gen_json_init_unordered(
         .map(|lit| lit.value())
         .unwrap_or_else(|| ident.to_string());
 
-    quote! {
-        #ident: {
-            let json_val: ::serde_json::Value = row.try_get(#col_name)?;
-            ::serde_json::from_value(json_val)
-                .map_err(|e| #crate_path::sqlx::Error::Decode(Box::new(e)))?
-        },
-    }
+    let decode = gen_json_decode(field, quote! { #col_name }, crate_path);
+    quote! { #ident: #decode, }
 }
 
 /// Generate initialization for scalar field (unordered).

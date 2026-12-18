@@ -24,6 +24,7 @@ where
     let BatchInsertMode::Upsert {
         conflict,
         update_columns: None,
+        update_predicate,
     } = mode
     else {
         return Ok(mode.clone());
@@ -35,6 +36,7 @@ where
             insert_columns,
             conflict,
         )?),
+        update_predicate: update_predicate.clone(),
     })
 }
 
@@ -56,6 +58,7 @@ where
         BatchInsertMode::Upsert {
             conflict,
             update_columns,
+            ..
         } => validate_upsert::<T>(conflict, update_columns.as_deref(), table, insert_columns),
     }
 }

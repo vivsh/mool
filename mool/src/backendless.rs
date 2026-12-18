@@ -5,6 +5,8 @@ use std::marker::PhantomData;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::pool_config::take_pool_durations;
+
 /// Marker database type used when Mool is compiled without a backend feature.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Database;
@@ -302,6 +304,16 @@ pub struct DbConf {
     pub max_connections: u32,
     /// Whether connection establishment is deferred when a database backend is active.
     pub lazy: bool,
+    /// Maximum wait to acquire a pooled connection, in milliseconds.
+    /// Omit this field to use SQLx's default with a backend. Zero is invalid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acquire_timeout_ms: Option<u64>,
+    /// Maximum idle time of a pooled connection in milliseconds. Omission preserves the SQLx default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_timeout_ms: Option<u64>,
+    /// Maximum connection age in milliseconds. Omission preserves the SQLx default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_lifetime_ms: Option<u64>,
 }
 
 impl Default for DbConf {
@@ -311,6 +323,9 @@ impl Default for DbConf {
             min_connections: 0,
             max_connections: 0,
             lazy: true,
+            acquire_timeout_ms: None,
+            idle_timeout_ms: None,
+            max_lifetime_ms: None,
         }
     }
 }
@@ -324,8 +339,10 @@ impl DbConf {
     }
 
     /// Parses a database URL without selecting or opening a backend.
+    /// Consumes Mool's `max`, `min`, `lazy`, `acquire_ms`, `idle_ms`, and `lifetime_ms` pool options.
     pub fn from_url(url: &str) -> Result<Self, DbError> {
-        let mut parsed = url::Url::parse(url).map_err(|_| configuration_error("invalid URL"))?;
+        let (url, durations) = take_pool_durations(url)?;
+        let mut parsed = url::Url::parse(&url).map_err(|_| configuration_error("invalid URL"))?;
         let mut max_connections = 10;
         let mut min_connections = 1;
         let mut lazy = false;
@@ -349,6 +366,9 @@ impl DbConf {
             min_connections,
             max_connections,
             lazy,
+            acquire_timeout_ms: durations.acquire_ms,
+            idle_timeout_ms: durations.idle_ms,
+            max_lifetime_ms: durations.lifetime_ms,
         })
     }
 }
@@ -371,7 +391,7 @@ fn parse_lazy(value: &str) -> Result<bool, DbError> {
         .map_err(|_| configuration_error("lazy must be true or false"))
 }
 
-/// Creates a configuration error without selecting an SQLx backend.
+/// Retains the backendless error category for legacy pool settings.
 fn configuration_error(reason: &str) -> DbError {
     DbError::from_sqlx(
         DbOperation::Connect,

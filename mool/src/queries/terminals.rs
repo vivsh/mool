@@ -126,6 +126,7 @@ impl QueryScope {
             rows,
             conflict,
             update_columns: None,
+            update_predicate: None,
             policy: BatchPolicy::default(),
         }
     }
@@ -201,6 +202,7 @@ where
             rows,
             conflict,
             update_columns: None,
+            update_predicate: None,
             policy: BatchPolicy::default(),
         }
     }

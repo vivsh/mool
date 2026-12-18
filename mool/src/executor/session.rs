@@ -1,4 +1,5 @@
 use crate::backend::{Database, Pool, Row};
+use crate::pool_config::{configuration_error, pool_duration, take_pool_durations};
 use crate::{QueryError, Statement};
 use serde::{Deserialize, Serialize};
 use std::future::Future;
@@ -406,6 +407,16 @@ pub struct DbConf {
     pub max_connections: u32,
     /// Defers the first physical connection until the pool is used.
     pub lazy: bool,
+    /// Maximum wait to acquire a pooled connection, in milliseconds.
+    /// Omit this field to use SQLx's default. Zero is invalid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acquire_timeout_ms: Option<u64>,
+    /// Maximum idle time of a pooled connection in milliseconds. Omission preserves the SQLx default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_timeout_ms: Option<u64>,
+    /// Maximum connection age in milliseconds. Omission preserves the SQLx default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_lifetime_ms: Option<u64>,
 }
 
 impl Default for DbConf {
@@ -429,14 +440,16 @@ impl Default for DbConf {
             min_connections: 0,
             max_connections: 5,
             lazy: true,
+            acquire_timeout_ms: None,
+            idle_timeout_ms: None,
+            max_lifetime_ms: None,
         }
     }
 }
 
 impl DbConf {
     /// Load configuration from DATABASE_URL environment variable.
-    /// Supports query parameters: max, min, lazy
-    /// Example: postgres://user:pass@host/db?max=20&min=2&lazy=true
+    /// Supports query parameters `max`, `min`, `lazy`, `acquire_ms`, `idle_ms`, and `lifetime_ms`.
     pub fn from_env() -> Result<Self, DbError> {
         let url = std::env::var("DATABASE_URL").map_err(|_| {
             DbError::from_sqlx(
@@ -450,11 +463,12 @@ impl DbConf {
 
     /// Parses configuration from a database URL string.
     ///
-    /// Mool consumes `max`, `min`, and `lazy`; all other query parameters are
+    /// Mool consumes `max`, `min`, `lazy`, `acquire_ms`, `idle_ms`, and `lifetime_ms`; all other query parameters are
     /// retained for the selected SQLx transport. Invalid values and a minimum
     /// larger than the maximum return a structured configuration error.
     pub fn from_url(url: &str) -> Result<Self, DbError> {
-        let mut parsed = url::Url::parse(url).map_err(|_| configuration_error("invalid URL"))?;
+        let (url, durations) = take_pool_durations(url)?;
+        let mut parsed = url::Url::parse(&url).map_err(|_| configuration_error("invalid URL"))?;
 
         let mut max_connections = 10;
         let mut min_connections = 1;
@@ -482,6 +496,9 @@ impl DbConf {
             min_connections,
             max_connections,
             lazy,
+            acquire_timeout_ms: durations.acquire_ms,
+            idle_timeout_ms: durations.idle_ms,
+            max_lifetime_ms: durations.lifetime_ms,
         })
     }
 }
@@ -500,13 +517,6 @@ fn parse_lazy(value: &str) -> Result<bool, DbError> {
     value
         .parse::<bool>()
         .map_err(|_| configuration_error("lazy must be true or false"))
-}
-
-fn configuration_error(reason: &str) -> DbError {
-    DbError::from_sqlx(
-        DbOperation::Connect,
-        sqlx::Error::InvalidArgument(reason.to_string()),
-    )
 }
 
 /// Observes a SQLx operation without exposing SQL text or bound values.
@@ -569,10 +579,26 @@ impl DbPool {
     }
 
     /// Creates a SQLx pool from validated Mool configuration.
+    /// Explicit duration fields take precedence over the corresponding URL parameters.
     pub async fn from_conf(conf: &DbConf) -> Result<Self, DbError> {
+        let (url, durations) = take_pool_durations(&conf.url)?;
         let builder = sqlx::pool::PoolOptions::<Database>::new()
             .min_connections(conf.min_connections)
             .max_connections(conf.max_connections);
+        let builder = match conf.acquire_timeout_ms.or(durations.acquire_ms) {
+            Some(milliseconds) => {
+                builder.acquire_timeout(pool_duration("acquire_ms", milliseconds)?)
+            }
+            None => builder,
+        };
+        let builder = match conf.idle_timeout_ms.or(durations.idle_ms) {
+            Some(milliseconds) => builder.idle_timeout(pool_duration("idle_ms", milliseconds)?),
+            None => builder,
+        };
+        let builder = match conf.max_lifetime_ms.or(durations.lifetime_ms) {
+            Some(milliseconds) => builder.max_lifetime(pool_duration("lifetime_ms", milliseconds)?),
+            None => builder,
+        };
 
         #[cfg(feature = "postgres")]
         let builder = builder.after_connect(|connection, _metadata| {
@@ -596,11 +622,11 @@ impl DbPool {
 
         let pool = if conf.lazy {
             builder
-                .connect_lazy(&conf.url)
+                .connect_lazy(&url)
                 .map_err(|error| DbError::from_sqlx(DbOperation::Connect, error))?
         } else {
             builder
-                .connect(&conf.url)
+                .connect(&url)
                 .await
                 .map_err(|error| DbError::from_sqlx(DbOperation::Connect, error))?
         };

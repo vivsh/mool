@@ -42,6 +42,7 @@ pub(super) struct SelectModel {
 #[derive(Clone, Copy)]
 pub(super) enum RenderMode<'a> {
     Select(&'a SelectModel),
+    ConflictUpdate(&'a super::handles::Table),
     MutationRoot {
         source: &'a Source,
         sources: &'a [Source],

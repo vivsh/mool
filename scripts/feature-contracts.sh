@@ -7,6 +7,7 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 LOCKFILES=(
     "$MOOL/tests/fixtures/backendless-consumer/Cargo.lock"
     "$MOOL/tests/fixtures/renamed-mool-consumer/Cargo.lock"
+    "$MOOL/tests/fixtures/nullable-json-consumer/Cargo.lock"
     "$MOOL/tests/fixtures/backendless-query-rejected/Cargo.lock"
     "$MOOL/tests/fixtures/testing-consumer/Cargo.lock"
     "$MOOL/tests/fixtures/testing-rejected/Cargo.lock"
@@ -30,6 +31,7 @@ if cargo check --locked -p mool --no-default-features --features "postgres sqlit
 fi
 cargo check --offline --manifest-path "$MOOL/tests/fixtures/backendless-consumer/Cargo.toml"
 cargo check --offline --manifest-path "$MOOL/tests/fixtures/renamed-mool-consumer/Cargo.toml"
+cargo check --offline --manifest-path "$MOOL/tests/fixtures/nullable-json-consumer/Cargo.toml"
 cargo check --offline --manifest-path "$MOOL/tests/fixtures/testing-consumer/Cargo.toml"
 
 if cargo check --offline --manifest-path "$MOOL/tests/fixtures/backendless-query-rejected/Cargo.toml" >/dev/null 2>&1; then

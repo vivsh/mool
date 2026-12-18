@@ -23,6 +23,7 @@ pub mod migrations;
 pub mod pagination;
 #[cfg(mool_has_backend)]
 mod placeholders;
+mod pool_config;
 pub mod prelude;
 #[cfg(mool_has_backend)]
 pub mod queries;
@@ -48,9 +49,14 @@ pub mod testing;
 pub mod types;
 
 pub use gaman;
+#[cfg(mool_has_backend)]
+pub use gaman_core::managed_rows::ManagedValue;
 pub use serde;
 pub use serde_json;
 pub use sqlx;
+
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub use queries::excluded;
 
 #[cfg(mool_has_backend)]
 #[doc(hidden)]

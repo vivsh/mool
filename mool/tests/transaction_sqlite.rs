@@ -9,6 +9,8 @@ async fn pool() -> db::DbPool {
         min_connections: 1,
         max_connections: 1,
         lazy: false,
+        acquire_timeout_ms: None,
+        ..db::DbConf::default()
     };
     let mut pool = db::DbPool::from_conf(&config)
         .await

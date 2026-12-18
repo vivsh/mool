@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use gaman_core::managed_rows::{ManagedRow, ManagedValue};
 use serde::Serialize;
 use serde::ser::{Error as _, Serializer};
 use thiserror::Error;
@@ -11,8 +12,8 @@ use thiserror::Error;
 /// `#[derive(ManagedRecord)]` generates physical column mapping for a
 /// `#[derive(Record)]` type. Implement it manually for hand-written records.
 pub trait ManagedRecord: crate::Record {
-    /// Returns this record's database column values for schema management.
-    fn managed_values(&self) -> Result<BTreeMap<String, serde_json::Value>, ManagedRecordError>;
+    /// Returns physical columns using Gaman's native SQL and JSON null semantics.
+    fn managed_values(&self) -> Result<BTreeMap<String, ManagedValue>, ManagedRecordError>;
 }
 
 /// Failure while converting a record into migration-managed row values.
@@ -40,25 +41,38 @@ pub enum ManagedRecordError {
 pub fn managed_row_value<T>(
     value: &T,
     column: &str,
-) -> Result<serde_json::Value, ManagedRecordError>
+    json_document: bool,
+) -> Result<ManagedValue, ManagedRecordError>
 where
     T: Serialize,
 {
     let source = BTreeMap::from([(column, value)]);
     let mut row =
-        gaman_core::managed_rows::ManagedRow::from_serializable(&source).map_err(|reason| {
-            ManagedRecordError::Serialize {
-                column: column.to_string(),
-                reason,
-            }
+        ManagedRow::from_serializable(&source).map_err(|reason| ManagedRecordError::Serialize {
+            column: column.to_string(),
+            reason,
         })?;
-    row.values
+    let value = row
+        .values
         .remove(column)
-        .map(|value| value.0)
         .ok_or_else(|| ManagedRecordError::Serialize {
             column: column.to_string(),
             reason: "Gaman did not retain the serialized column value".to_string(),
-        })
+        })?;
+    if json_document {
+        match value.as_legacy() {
+            Some(serde_json::Value::Null) => return Ok(ManagedValue::json_null()),
+            // A legacy string is literal SQL text. Retain JSON quotes so the
+            // string "null" cannot become the top-level JSON null document.
+            Some(document @ serde_json::Value::String(_)) => {
+                return Ok(ManagedValue::from(serde_json::Value::String(
+                    document.to_string(),
+                )));
+            }
+            _ => {}
+        }
+    }
+    Ok(value)
 }
 
 /// Serde adapter that lets Gaman defer managed-record failures until build.
@@ -72,9 +86,7 @@ where
     where
         S: Serializer,
     {
-        self.0
-            .managed_values()
-            .map_err(S::Error::custom)?
-            .serialize(serializer)
+        let values = self.0.managed_values().map_err(S::Error::custom)?;
+        ManagedRow { values }.serialize(serializer)
     }
 }

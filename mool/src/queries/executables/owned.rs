@@ -144,6 +144,13 @@ where
         self
     }
 
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    /// Updates a conflicting row only when this predicate is true. Repeated guards are ANDed.
+    pub fn update_if(mut self, predicate: super::super::expr::Predicate) -> Self {
+        super::super::batch::append_update_predicate(&mut self.update_predicate, predicate);
+        self
+    }
+
     /// Returns every statement plan and its input row range.
     pub fn plans(&self) -> Result<BatchPlan, QueryError> {
         self.as_borrowed().plans()
@@ -164,6 +171,7 @@ where
             rows: &self.rows,
             conflict: self.conflict,
             update_columns: self.update_columns,
+            update_predicate: self.update_predicate,
             policy: self.policy,
         }
         .exec(session)
@@ -176,6 +184,7 @@ where
             rows: &self.rows,
             conflict: self.conflict.clone(),
             update_columns: self.update_columns.clone(),
+            update_predicate: self.update_predicate.clone(),
             policy: self.policy,
         }
     }

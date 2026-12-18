@@ -33,6 +33,8 @@ pub struct OrderExpr {
 #[derive(Clone)]
 pub(super) enum ExprNode {
     Column(ColumnRef),
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    Excluded(ColumnRef),
     Value(ValueNode),
     Binary {
         left: Box<ExprNode>,
@@ -470,6 +472,14 @@ impl<T> IntoExpr<T> for Expr<T> {
     fn into_expr(self) -> Expr<T> {
         self
     }
+}
+
+/// References the proposed value of a typed column in an `update_if` predicate.
+/// Planning rejects references outside the conflict predicate or to another table.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub fn excluded<T>(column: &super::handles::Column<T>) -> Expr<T> {
+    use super::traits::IntoColumnRef as _;
+    Expr::new(ExprNode::Excluded(column.into_column_ref()))
 }
 
 /// Converts projected source columns into a subquery predicate source.

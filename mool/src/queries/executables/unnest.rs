@@ -122,6 +122,12 @@ where
         self
     }
 
+    /// Updates a conflicting row only when this predicate is true. Repeated guards are ANDed.
+    pub fn update_if(mut self, predicate: super::super::expr::Predicate) -> Self {
+        self.inner = self.inner.update_if(predicate);
+        self
+    }
+
     /// Returns every `UNNEST` statement plan and its input row range.
     pub fn plans(&self) -> Result<BatchPlan, QueryError> {
         plan_unnest_upsert(&self.inner)
@@ -252,6 +258,12 @@ where
         self
     }
 
+    /// Updates a conflicting row only when this predicate is true. Repeated guards are ANDed.
+    pub fn update_if(mut self, predicate: super::super::expr::Predicate) -> Self {
+        self.inner = self.inner.update_if(predicate);
+        self
+    }
+
     /// Returns every `UNNEST` statement plan and its input row range.
     pub fn plans(&self) -> Result<BatchPlan, QueryError> {
         self.as_borrowed().plans()
@@ -274,6 +286,7 @@ where
                 rows: &inner.rows,
                 conflict: inner.conflict,
                 update_columns: inner.update_columns,
+                update_predicate: inner.update_predicate,
                 policy: inner.policy,
             },
         }
@@ -288,6 +301,7 @@ where
                 rows: &self.inner.rows,
                 conflict: self.inner.conflict.clone(),
                 update_columns: self.inner.update_columns.clone(),
+                update_predicate: self.inner.update_predicate.clone(),
                 policy: self.inner.policy,
             },
         }
@@ -384,6 +398,12 @@ where
         C: ColumnSet,
     {
         self.inner.update_columns = Some(columns.into_column_refs());
+        self
+    }
+
+    /// Updates a conflicting row only when this predicate is true. Repeated guards are ANDed.
+    pub fn update_if(mut self, predicate: super::super::expr::Predicate) -> Self {
+        self.inner = self.inner.update_if(predicate);
         self
     }
 

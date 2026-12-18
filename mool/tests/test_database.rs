@@ -123,6 +123,8 @@ fn test_conf() -> db::DbConf {
         min_connections: 0,
         max_connections: 1,
         lazy: true,
+        acquire_timeout_ms: None,
+        ..db::DbConf::default()
     }
 }
 

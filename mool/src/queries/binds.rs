@@ -139,6 +139,8 @@ pub(super) fn collect_expr_binds(
 ) -> Result<(), QueryError> {
     match node {
         ExprNode::Column(_) | ExprNode::Value(_) => Ok(()),
+        #[cfg(any(feature = "postgres", feature = "sqlite"))]
+        ExprNode::Excluded(_) => Ok(()),
         ExprNode::Binary { left, right, .. } | ExprNode::Bool { left, right, .. } => {
             collect_expr_binds(left, values)?;
             collect_expr_binds(right, values)
@@ -230,6 +232,8 @@ pub(super) fn collect_source_ctes(source: &Source, used: &mut HashSet<CteSource>
 pub(super) fn collect_expr_ctes(node: &ExprNode, used: &mut HashSet<CteSource>) {
     match node {
         ExprNode::Column(_) | ExprNode::Value(_) => {}
+        #[cfg(any(feature = "postgres", feature = "sqlite"))]
+        ExprNode::Excluded(_) => {}
         ExprNode::Binary { left, right, .. } | ExprNode::Bool { left, right, .. } => {
             collect_expr_ctes(left, used);
             collect_expr_ctes(right, used);

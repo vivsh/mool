@@ -187,6 +187,17 @@ Set the connection URL, then create a Mool pool inside your async application:
 export DATABASE_URL='postgres://app:password@localhost:5432/blog'
 ```
 
+| URL option | `DbConf` field | Behavior |
+| --- | --- | --- |
+| `acquire_ms` | `acquire_timeout_ms` | Maximum wait to acquire a connection |
+| `idle_ms` | `idle_timeout_ms` | Maximum time an unused connection stays in the pool |
+| `lifetime_ms` | `max_lifetime_ms` | Maximum age before SQLx retires a connection |
+
+All three take positive millisecond values. An explicit field wins over a
+valid value in the URL. Omission preserves SQLx's default. For example,
+`?acquire_ms=5000&idle_ms=300000` sets a five-second acquisition timeout and
+a five-minute idle timeout. These options do not limit statement execution.
+
 Define a table-backed model and run a typed query. `DbPool` owns the selected
 SQLx pool; every Mool executable accepts it as a `DbSession`.
 
@@ -298,9 +309,20 @@ without macro-specific path spelling:
 | `Vec<u8>` | `bytea` | `blob` | `blob` |
 
 Native arrays require PostgreSQL-compatible SQLx array metadata. Use
-`sqlx::types::Json<Vec<T>>` for portable list storage. An explicit
+`#[column(json)]` on `Vec<T>` for portable list storage without a direct SQLx
+dependency. An explicit
 `#[column(type = "...")]` always wins, including when an application prefers
 `json` over `jsonb`, textual UUIDs, a domain, or custom temporal precision.
+
+For `#[column(json)]` on `Option<T>`, `None` writes SQL `NULL`, and `Some(value)`
+writes a document. `Some(serde_json::Value::Null)` is a JSON literal `null`,
+distinct from SQL `NULL`. A document that cannot deserialize to `T` is an
+error. For migration-managed rows, see the storage requirements below.
+
+If an older deployment stored JSON `null` to mean absence, audit the affected
+columns and migrate those rows deliberately. Mool does not reinterpret or
+rewrite existing values. Coordinate the migration with retiring old writers
+so they cannot reintroduce the old representation.
 
 ### Batch inserts, upserts, and updates
 
@@ -333,6 +355,27 @@ PostgreSQL and SQLite provide exact `ignore_conflicts()` and
 writes on backends that support it; ignored rows are not returned and return
 order is unspecified. Affected-row counts follow backend semantics and may not
 equal the input length, especially for MySQL-family upserts.
+
+On PostgreSQL and SQLite, `.update_if(...)` adds a typed guard to the conflict
+update. For example, to keep the latest revision:
+
+```rust
+db::from(&reports)
+    .upsert_many(&incoming, &reports.id)
+    .update_if(reports.revision.lt(db::excluded(&reports.revision)))
+    .exec(&mut pool)
+    .await?;
+```
+
+`db::excluded(&column)` refers to the candidate row and is valid only in this
+guard. New rows still insert. A false or null predicate skips the conflicting
+row, which is not returned or counted as updated. Guards combine with `AND`
+and compose with `update_only()` and PostgreSQL `using_unnest()`. PostgreSQL
+can still lock a conflicting row even when the guard skips its update.
+Guards can use a typed subquery with its own bindings. They cannot reference
+an undeclared CTE. Guard and returning parameters count toward the statement
+limit. For `UNNEST`, reducing the row count cannot reduce the number of array
+or guard parameters, so an oversized statement fails during planning.
 
 Use `.plans()` to inspect every generated statement and its input row range.
 Each planned batch is one session call. Multiple batches are not implicitly
@@ -564,6 +607,14 @@ backend module, such as `funcs::postgres::datetime` or
 `funcs::sqlite::datetime`. Mool-created PostgreSQL and MySQL-family pools use
 UTC sessions; externally managed pools must be configured equivalently.
 
+When time must be sampled after a row-lock wait, run the locking read with
+`.for_update()` inside an explicit transaction, then evaluate `now()` in a
+subsequent statement in that same transaction. This works with PostgreSQL,
+MySQL, and MariaDB. A clock expression inside the waiting statement does not
+guarantee post-lock evaluation. Capture and bind one database timestamp if
+several expressions need exactly the same instant. SQLite has no row-level
+`FOR UPDATE`, so this recipe does not apply there.
+
 ### Transactions and raw SQL
 
 Transactions use the same explicit lifecycle as SQLx:
@@ -671,6 +722,19 @@ from purpose-built records. Add `ManagedRecord` to opt into Serde-backed
 migration values without imposing serialization requirements on ordinary query
 records. The complete declared set is owned: changing a row generates an update
 and removing one generates a reviewed delete migration.
+
+`ManagedRecord::managed_values()` returns a map of physical column names to
+`db::ManagedValue` (Gaman's native value). For manual implementations, use
+`ManagedValue::from(value)` for legacy Serde values, including SQL NULL, and
+`ManagedValue::json_null()` for a top-level JSON null document. Use
+`as_legacy()` to inspect a legacy value. A typed document has no legacy value.
+
+On a JSON-annotated seed field, the derive distinguishes `None`, `Some(json!(null))`,
+and `Some(json!("null"))`. Managed JSON null requires a non-key PostgreSQL
+`json`/`jsonb` column or an explicitly declared SQLite `#[column(type = "json")]`
+column. SQLite's inferred `TEXT` storage does not signal JSON intent to Gaman.
+MySQL and MariaDB do not support Gaman's typed managed JSON documents.
+These migration restrictions do not apply to ordinary query writes.
 
 ```rust
 #[derive(db::Model)]

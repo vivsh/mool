@@ -221,7 +221,10 @@ fn gen_column(
         .and_then(|spec| spec.dimensions.map(|dimensions| dimensions.0));
     let nullable_tokens = gen_nullable(
         field,
-        field.column.serial || field.column.sql_type.is_some() || inferred_array_element.is_some(),
+        field.column.serial
+            || field.column.json
+            || field.column.sql_type.is_some()
+            || inferred_array_element.is_some(),
     );
     let pk = field
         .column
@@ -291,6 +294,15 @@ fn gen_column(
     if let Some(sql_type) = field.column.sql_type.as_ref().map(|lit| lit.value()) {
         return Some(quote! {
             table = table.column(#name, #sql_type, |c| {
+                #body
+            });
+        });
+    }
+    if field.column.json {
+        return Some(quote! {
+            let sql_type = <#crate_path::serde_json::Value as #crate_path::schema::ColumnType>
+                ::column_desc(dialect).sql_type;
+            table = table.column(#name, sql_type, |c| {
                 #body
             });
         });

@@ -17,8 +17,8 @@ documentation = "https://docs.rs/mool"
 [workspace.dependencies]
 chrono = { version = "0.4.41", features = ["serde"] }
 darling = "0.20"
-gaman = { version = "0.3.39", default-features = false, features = ["chrono-types", "json-types", "native", "uuid-types"] }
-gaman-core = "0.3.39"
+gaman = { version = "0.3.40", default-features = false, features = ["chrono-types", "json-types", "native", "uuid-types"] }
+gaman-core = "0.3.40"
 heck = "0.4"
 indexmap = { version = "2.10.0", features = ["serde"] }
 proc-macro2 = "1"

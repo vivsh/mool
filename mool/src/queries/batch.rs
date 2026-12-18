@@ -1,9 +1,10 @@
 //! Shared batch-write planning types and typed column collections.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use super::QueryPlan;
-use super::expr::ColumnRef;
+use super::expr::{ColumnRef, Predicate};
 use super::traits::IntoColumnRef;
 use crate::QueryError;
 
@@ -27,7 +28,30 @@ pub(crate) enum BatchInsertMode {
     Upsert {
         conflict: Vec<ColumnRef>,
         update_columns: Option<Vec<ColumnRef>>,
+        update_predicate: Option<Arc<Predicate>>,
     },
+}
+
+impl BatchInsertMode {
+    /// Tells the insert renderer whether it must disambiguate the conflict target.
+    pub(super) fn has_update_predicate(&self) -> bool {
+        matches!(
+            self,
+            Self::Upsert {
+                update_predicate: Some(_),
+                ..
+            }
+        )
+    }
+}
+
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+/// Appends a guard without losing an existing conflict predicate.
+pub(super) fn append_update_predicate(slot: &mut Option<Arc<Predicate>>, predicate: Predicate) {
+    *slot = Some(Arc::new(match slot.take() {
+        Some(previous) => Arc::unwrap_or_clone(previous).and(predicate),
+        None => predicate,
+    }));
 }
 
 /// Ordered query plans produced by one logical batch operation.

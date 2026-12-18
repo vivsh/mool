@@ -96,11 +96,13 @@ fn record_managed_values_use_physical_insert_columns() {
     let values = db::ManagedRecord::managed_values(&seed).expect("serializable record");
 
     assert_eq!(
-        values.get("setting_key"),
+        values
+            .get("setting_key")
+            .and_then(db::ManagedValue::as_legacy),
         Some(&serde_json::json!("mail.reply_to"))
     );
     assert_eq!(
-        values.get("value"),
+        values.get("value").and_then(db::ManagedValue::as_legacy),
         Some(&serde_json::json!("support@example.com"))
     );
     assert!(!values.contains_key("transient"));
@@ -134,8 +136,8 @@ fn schema_builder_registers_managed_rows_for_the_model_target() {
 
     assert_eq!(rows.rows.len(), 1);
     assert_eq!(
-        rows.rows[0].values["setting_key"].0,
-        serde_json::json!("mail.reply_to")
+        rows.rows[0].values["setting_key"].as_legacy(),
+        Some(&serde_json::json!("mail.reply_to"))
     );
 }
 
