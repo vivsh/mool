@@ -454,7 +454,8 @@ impl Expr<bool> {
     }
 }
 
-/// Converts typed expression-like values into an AST expression.
+/// Converts typed expressions or SQL-bindable Rust values into an AST expression.
+/// Ordinary values are bound as parameters, just like [`crate::val`].
 pub trait IntoExpr<T> {
     #[doc(hidden)]
     fn into_expr(self) -> Expr<T>;
@@ -471,6 +472,32 @@ pub trait IntoExpr<T> {
 impl<T> IntoExpr<T> for Expr<T> {
     fn into_expr(self) -> Expr<T> {
         self
+    }
+}
+
+impl<T> IntoExpr<T> for T
+where
+    T: Clone
+        + for<'q> sqlx::Encode<'q, crate::commons::Database>
+        + sqlx::Type<crate::commons::Database>
+        + Send
+        + Sync
+        + 'static,
+{
+    fn into_expr(self) -> Expr<T> {
+        super::api::val(self)
+    }
+}
+
+impl IntoExpr<String> for &str {
+    fn into_expr(self) -> Expr<String> {
+        super::api::val(self.to_owned())
+    }
+}
+
+impl IntoExpr<String> for &String {
+    fn into_expr(self) -> Expr<String> {
+        super::api::val(self.clone())
     }
 }
 
@@ -503,6 +530,33 @@ where
             .collect(),
         negated: false,
     })
+}
+
+/// Combines predicates in order with logarithmic tree depth and scratch space.
+#[doc(hidden)]
+pub fn balanced_or(
+    predicates: impl IntoIterator<Item = Predicate>,
+    empty: impl FnOnce() -> Predicate,
+) -> Predicate {
+    let mut levels: Vec<Option<Predicate>> = Vec::new();
+    'predicates: for mut predicate in predicates {
+        for level in &mut levels {
+            match level.take() {
+                Some(left) => predicate = left.or(predicate),
+                None => {
+                    *level = Some(predicate);
+                    continue 'predicates;
+                }
+            }
+        }
+        levels.push(Some(predicate));
+    }
+    levels
+        .into_iter()
+        .rev()
+        .flatten()
+        .reduce(Predicate::or)
+        .unwrap_or_else(empty)
 }
 
 #[doc(hidden)]

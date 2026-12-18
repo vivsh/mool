@@ -19,7 +19,6 @@ mod interfaces;
 #[cfg(mool_has_backend)]
 mod managed_rows;
 pub mod migrations;
-#[cfg(mool_has_backend)]
 pub mod pagination;
 #[cfg(mool_has_backend)]
 mod placeholders;
@@ -89,8 +88,9 @@ pub use managed_rows::{ManagedRecord, ManagedRecordError};
 #[cfg(feature = "migrations")]
 pub use migrations::EmbeddedMigrations;
 pub use mool_macros::{Filterable, ManagedRecord, Model, Record, SortKey, SqlEnum};
-#[cfg(mool_has_backend)]
-pub use pagination::{Page, Pageable, Pagination, PaginationBuilder};
+pub use pagination::{
+    BoundedPage, Page, PageParams, Pageable, Pagination, PaginationBuilder, PaginationError,
+};
 #[cfg(mool_has_backend)]
 pub use placeholders::SqlDialect;
 #[cfg(all(mool_has_backend, feature = "fuzzy-search"))]

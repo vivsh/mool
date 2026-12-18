@@ -17,3 +17,14 @@ pub trait Sortable {
     /// Appends this input's ordering expressions to the provided builder.
     fn apply_sort(&self, sort: SortBuilder<Self::Model>) -> SortBuilder<Self::Model>;
 }
+
+impl<T: Sortable> Sortable for Option<T> {
+    type Model = T::Model;
+
+    fn apply_sort(&self, sort: SortBuilder<Self::Model>) -> SortBuilder<Self::Model> {
+        match self {
+            Some(value) => value.apply_sort(sort),
+            None => sort,
+        }
+    }
+}

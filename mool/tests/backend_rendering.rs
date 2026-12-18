@@ -67,7 +67,7 @@ struct CompletePagination;
 
 impl db::Pageable for CompletePagination {
     fn apply_page(&self, page: db::PaginationBuilder) -> db::PaginationBuilder {
-        page.page_num(2).page_size(3)
+        page.page(2).per_page(3)
     }
 }
 
@@ -75,7 +75,7 @@ struct MissingPageSize;
 
 impl db::Pageable for MissingPageSize {
     fn apply_page(&self, page: db::PaginationBuilder) -> db::PaginationBuilder {
-        page.page_num(2)
+        page.page(2)
     }
 }
 
@@ -83,7 +83,7 @@ struct MissingPageNumber;
 
 impl db::Pageable for MissingPageNumber {
     fn apply_page(&self, page: db::PaginationBuilder) -> db::PaginationBuilder {
-        page.page_size(3)
+        page.per_page(3)
     }
 }
 
@@ -394,33 +394,37 @@ async fn selected_backend_rejects_incomplete_pageable_before_execution() {
     let posts = BackendPost::table();
     let mut session = MockDbSession::new();
     let error = db::from(&posts)
-        .page_with::<BackendPost, _, _>(&MissingPageSize, &mut session)
+        .page_with::<BackendPost>(&MissingPageSize, &mut session)
         .await
         .expect_err("missing page size must fail");
 
     assert!(matches!(
         error,
-        db::DbError::QuerySet(db::QueryError::MissingPageSize)
+        db::DbError::QuerySet(db::QueryError::Pagination(
+            db::PaginationError::MissingPageSize
+        ))
     ));
     assert!(session.recorded.is_empty());
 
     let mut session = MockDbSession::new();
     let error = db::from(&posts)
-        .page_with::<BackendPost, _, _>(&MissingPageNumber, &mut session)
+        .page_with::<BackendPost>(&MissingPageNumber, &mut session)
         .await
         .expect_err("missing page number must fail");
     assert!(matches!(
         error,
-        db::DbError::QuerySet(db::QueryError::MissingPageNumber)
+        db::DbError::QuerySet(db::QueryError::Pagination(
+            db::PaginationError::MissingPageNumber
+        ))
     ));
     assert!(session.recorded.is_empty());
 
     let mut session = MockDbSession::new();
     let error = db::from(&posts)
-        .page::<BackendPost, _>(
+        .page::<BackendPost>(
             db::Pagination {
-                page_num: usize::MAX,
-                page_size: 2,
+                page: usize::MAX,
+                per_page: 2,
             },
             &mut session,
         )
@@ -428,7 +432,9 @@ async fn selected_backend_rejects_incomplete_pageable_before_execution() {
         .expect_err("overflow must fail before execution");
     assert!(matches!(
         error,
-        db::DbError::QuerySet(db::QueryError::PaginationOverflow { .. })
+        db::DbError::QuerySet(db::QueryError::Pagination(
+            db::PaginationError::OutOfRange { .. }
+        ))
     ));
     assert!(session.recorded.is_empty());
 }
@@ -454,10 +460,10 @@ async fn selected_backend_executes_direct_and_typed_pagination() {
     });
 
     let direct = db::from(&posts)
-        .page::<BackendPost, _>(
+        .page::<BackendPost>(
             db::Pagination {
-                page_num: 0,
-                page_size: 0,
+                page: 0,
+                per_page: 0,
             },
             &mut session,
         )
@@ -492,7 +498,7 @@ async fn selected_backend_executes_direct_and_typed_pagination() {
     });
 
     let typed = db::from(&posts)
-        .page_with::<BackendPost, _, _>(&CompletePagination, &mut session)
+        .page_with::<BackendPost>(&CompletePagination, &mut session)
         .await
         .expect("complete typed pagination");
     assert_eq!(typed.page, 2);

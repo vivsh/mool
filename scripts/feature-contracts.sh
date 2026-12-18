@@ -6,6 +6,7 @@ MOOL="$ROOT/mool"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 LOCKFILES=(
     "$MOOL/tests/fixtures/backendless-consumer/Cargo.lock"
+    "$MOOL/tests/fixtures/bounded-page-invalid-policy/Cargo.lock"
     "$MOOL/tests/fixtures/renamed-mool-consumer/Cargo.lock"
     "$MOOL/tests/fixtures/nullable-json-consumer/Cargo.lock"
     "$MOOL/tests/fixtures/backendless-query-rejected/Cargo.lock"
@@ -15,8 +16,9 @@ LOCKFILES=(
     "$MOOL/tests/fixtures/testing-mysql-migrations-rejected/Cargo.lock"
 )
 
+POLICY_LOG="$(mktemp)"
 cleanup() {
-    rm -f "${LOCKFILES[@]}"
+    rm -f "${LOCKFILES[@]}" "$POLICY_LOG"
 }
 
 trap cleanup EXIT
@@ -30,6 +32,14 @@ if cargo check --locked -p mool --no-default-features --features "postgres sqlit
     exit 1
 fi
 cargo check --offline --manifest-path "$MOOL/tests/fixtures/backendless-consumer/Cargo.toml"
+if cargo build --offline --manifest-path "$MOOL/tests/fixtures/bounded-page-invalid-policy/Cargo.toml" >"$POLICY_LOG" 2>&1; then
+    echo "expected the invalid static pagination policy to fail compilation" >&2
+    exit 1
+fi
+if ! grep -Fq 'error[E0080]' "$POLICY_LOG" || ! grep -Fq 'invalid bounded page size policy' "$POLICY_LOG"; then
+    cat "$POLICY_LOG" >&2
+    exit 1
+fi
 cargo check --offline --manifest-path "$MOOL/tests/fixtures/renamed-mool-consumer/Cargo.toml"
 cargo check --offline --manifest-path "$MOOL/tests/fixtures/nullable-json-consumer/Cargo.toml"
 cargo check --offline --manifest-path "$MOOL/tests/fixtures/testing-consumer/Cargo.toml"

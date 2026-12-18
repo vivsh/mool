@@ -104,12 +104,8 @@ pub enum QueryError {
     DuplicateBatchKey { first: usize, duplicate: usize },
     #[error("batch column lengths differ: expected {expected}, got {got}")]
     MismatchedBatchColumns { expected: usize, got: usize },
-    #[error("pagination offset overflow for page {page} and per_page {per_page}")]
-    PaginationOverflow { page: usize, per_page: usize },
-    #[error("pagination input is missing a page number")]
-    MissingPageNumber,
-    #[error("pagination input is missing a page size")]
-    MissingPageSize,
+    #[error(transparent)]
+    Pagination(#[from] crate::PaginationError),
 }
 
 /// Row locking mode for SELECT ... FOR UPDATE / FOR SHARE.

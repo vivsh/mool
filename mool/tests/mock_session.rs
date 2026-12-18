@@ -178,10 +178,10 @@ async fn pagination_overflow_makes_no_session_calls() {
     session.strict = false;
 
     let error = db::from(&posts)
-        .page::<Post, _>(
+        .page::<Post>(
             db::Pagination {
-                page_num: usize::MAX,
-                page_size: 2,
+                page: usize::MAX,
+                per_page: 2,
             },
             &mut session,
         )
@@ -189,6 +189,11 @@ async fn pagination_overflow_makes_no_session_calls() {
         .expect_err("pagination offset must overflow");
 
     assert_eq!(error.code(), "statement_error");
-    assert!(error.to_string().contains("pagination offset overflow"));
+    assert!(matches!(
+        error,
+        db::DbError::QuerySet(db::QueryError::Pagination(
+            db::PaginationError::OutOfRange { .. }
+        ))
+    ));
     assert!(session.recorded.is_empty());
 }

@@ -1,0 +1,80 @@
+error[E0308]: mismatched types
+  --> tests/compile/fail/typed_value_key_mismatch.rs:19:25
+   |
+19 |     let _ = posts.pk_eq("wrong");
+   |                   ----- ^^^^^^^ expected `i64`, found `&str`
+   |                   |
+   |                   arguments to this method are incorrect
+   |
+note: method defined here
+  --> src/queries/handles.rs
+   |
+   |     pub fn pk_eq(&self, key: M::PrimaryKey) -> Predicate
+   |            ^^^^^
+
+error[E0277]: the trait bound `&str: IntoExpr<bool>` is not satisfied
+  --> tests/compile/fail/typed_value_key_mismatch.rs:20:32
+   |
+20 |     let _ = posts.published.eq("true");
+   |                             -- ^^^^^^ the trait `IntoExpr<bool>` is not implemented for `&str`
+   |                             |
+   |                             required by a bound introduced by this call
+   |
+help: the trait `IntoExpr<bool>` is not implemented for `&str`
+      but trait `IntoExpr<std::string::String>` is implemented for it
+  --> src/queries/expr.rs
+   |
+   | impl IntoExpr<String> for &str {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: for that trait implementation, expected `std::string::String`, found `bool`
+note: required by a bound in `mool::queries::Column::<T>::eq`
+  --> src/queries/handles.rs
+   |
+   |     pub fn eq<R>(&self, rhs: R) -> Predicate
+   |            -- required by a bound in this associated function
+   |     where
+   |         R: IntoExpr<T>,
+   |            ^^^^^^^^^^^ required by this bound in `Column::<T>::eq`
+
+error[E0277]: the trait bound `i32: IntoExpr<i64>` is not satisfied
+  --> tests/compile/fail/typed_value_key_mismatch.rs:21:25
+   |
+21 |     let _ = posts.id.eq(1_i32);
+   |                      -- ^^^^^ the trait `IntoExpr<i64>` is not implemented for `i32`
+   |                      |
+   |                      required by a bound introduced by this call
+   |
+   = help: the following other types implement trait `IntoExpr<T>`:
+             `&ProjectedColumn<T>` implements `IntoExpr<T>`
+             `&mool::queries::Column<T>` implements `IntoExpr<T>`
+             `&mool::queries::Var<T>` implements `IntoExpr<T>`
+             `&std::string::String` implements `IntoExpr<std::string::String>`
+             `&str` implements `IntoExpr<std::string::String>`
+             `Expr<T>` implements `IntoExpr<T>`
+             `ProjectedColumn<T>` implements `IntoExpr<T>`
+             `mool::queries::Column<T>` implements `IntoExpr<T>`
+             `mool::queries::Var<T>` implements `IntoExpr<T>`
+note: required by a bound in `mool::queries::Column::<T>::eq`
+  --> src/queries/handles.rs
+   |
+   |     pub fn eq<R>(&self, rhs: R) -> Predicate
+   |            -- required by a bound in this associated function
+   |     where
+   |         R: IntoExpr<T>,
+   |            ^^^^^^^^^^^ required by this bound in `Column::<T>::eq`
+
+error[E0308]: mismatched types
+  --> tests/compile/fail/typed_value_key_mismatch.rs:23:31
+   |
+23 |     let _ = memberships.pk_eq(1_i64);
+   |                         ----- ^^^^^ expected `(i64, i64)`, found `i64`
+   |                         |
+   |                         arguments to this method are incorrect
+   |
+   = note: expected tuple `(i64, i64)`
+               found type `i64`
+note: method defined here
+  --> src/queries/handles.rs
+   |
+   |     pub fn pk_eq(&self, key: M::PrimaryKey) -> Predicate
+   |            ^^^^^

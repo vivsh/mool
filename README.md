@@ -222,7 +222,7 @@ async fn published_posts() -> Result<Vec<Post>, db::DbError> {
     let posts = Post::table();
 
     db::from(&posts)
-        .filter(posts.published.eq(db::val(true)))
+        .filter(posts.published.eq(true))
         .sort(posts.id.desc())
         .all::<Post>()
         .exec(&mut pool)
@@ -234,12 +234,48 @@ Use `DbPool::from_pool(...)` when the application already owns a SQLx pool.
 `DbPool::as_sqlx()` and `DbTransaction::as_sqlx()` retain direct access to
 SQLx for backend facilities outside Mool's typed query API.
 
+Ordinary SQL-bindable Rust values can be used directly in typed expressions,
+such as `posts.author_id.eq(author_id)` or `posts.title.eq("Draft")`.
+They become bound parameters, exactly as if passed through `db::val(...)`.
+The expression's Rust type must match the value; implicit numeric casts and
+automatic JSON serialization are not performed. Explicit `db::val` remains
+available when type inference needs help.
+
+For model primary keys, use `posts.pk_eq(post_id)` as a normal filter in reads,
+updates, or deletes. Composite keys accept the same ordered tuple returned by
+`Model::primary_key()`. The predicate uses the actual table handle, including
+any schema or `TablePrefix` binding. This convenience is available for models
+whose complete key can be bound using their generated typed columns; JSON,
+native-array, and non-addressable keys retain their explicit query paths.
+Use `posts.pk_in(ids)` to match multiple complete keys; an empty collection
+matches no rows, and composite keys retain their component order.
+
 ## Core Workflow
 
 ### Models, records, and writes
 
 Use `Model` for a table-backed row. Use `Record` for projections, patches,
 joined output, and write payloads.
+
+For one-off writes, use the same typed assignments without a record payload:
+
+```rust
+let posts = Post::table();
+db::from(&posts)
+    .filter(posts.pk_eq(post_id))
+    .update_values()
+    .set(&posts.published, true)
+    .set_if_some(&posts.title, title)
+    .exec(session)
+    .await?;
+```
+
+`insert_values()` is the corresponding record-free insert. `set_if_some`
+omits `None`; for nullable columns `Some(None)` explicitly writes SQL NULL.
+PostgreSQL and SQLite returning updates and deletes also support
+`exec_optional()`, returning `None` for zero rows, the row for one, and
+`DbError::MultipleMutationRows` for more. That error does not roll back the
+statement; use the caller's transaction when rollback is required.
 
 ```rust
 #[derive(Debug, Clone, db::Record)]
@@ -471,8 +507,7 @@ impl db::Sortable for PostOrdering {
 }
 
 struct BrowserPagination {
-    page: Option<usize>,
-    size: Option<usize>,
+    page: db::PageParams,
 }
 
 impl db::Pageable for BrowserPagination {
@@ -480,22 +515,28 @@ impl db::Pageable for BrowserPagination {
         &self,
         page: db::PaginationBuilder,
     ) -> db::PaginationBuilder {
-        page
-            .page_num(self.page.unwrap_or(1))
-            .page_size(self.size.unwrap_or(25).min(100))
+        self.page.resolve(25, 100).apply_page(page)
     }
 }
 
-let query = db::from(&Post::table()).filter_with(&filter);
-let query = match ordering.as_ref() {
-    Some(ordering) => query.sort_with(ordering),
-    None => query,
-};
-let page = query.page_with(&pagination, &mut pool).await?;
+let query = db::from(&Post::table())
+    .filter_with(&filter)
+    .sort_with(&ordering);
+let page = query.page_with::<Post>(&pagination, &mut pool).await?;
 ```
 
-Use `.sort(column.asc())` for direct ordering and `.page(Pagination {
-page_num, page_size }, session)` when request parsing is not needed.
+Use `.sort(column.asc())` for direct ordering and
+`.page::<Post>(Pagination::new(page, per_page), session)` for concrete bounds.
+`PageParams` accepts optional `page` and `per_page` request values and
+`.resolve(default_per_page, max_per_page)` returns a `Pagination`. Endpoint
+policies remain caller-owned. The request, builder, bounds and result types
+are available without a database backend; page terminals reject invalid
+offsets and limits before executing SQL.
+Use `BoundedPage<25, 100, 1_000_000>` as a flattened request field when an
+endpoint must reject invalid page sizes and offsets rather than clamp them.
+It implements `Pageable` directly. `Option<F>` and `Option<S>` implement
+`Filterable` and `Sortable` respectively when the inner type does; `None`
+contributes nothing to the query.
 `random_order()` uses each backend's trusted random function and can be costly
 for large result sets.
 

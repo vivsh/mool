@@ -82,6 +82,10 @@ pub enum DbError {
     },
     #[error("query returned multiple rows")]
     MultipleObjects,
+    /// A mutation returned more than one row where at most one was expected.
+    /// The statement may already have applied changes.
+    #[error("mutation returned {returned} rows; expected at most one")]
+    MultipleMutationRows { returned: usize },
     #[error("record not found")]
     DoesNotExist,
     #[error("query planning failed: {0}")]
@@ -179,6 +183,7 @@ impl DbError {
         match self {
             DbError::Integrity { .. } => "integrity_violation",
             DbError::MultipleObjects => "multiple_objects",
+            DbError::MultipleMutationRows { .. } => "multiple_mutation_rows",
             DbError::DoesNotExist => "not_found",
             DbError::QuerySet(_) => "statement_error",
             DbError::Connection { .. } => "connection_error",

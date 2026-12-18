@@ -80,7 +80,7 @@ struct BrowserPagination;
 
 impl db::Pageable for BrowserPagination {
     fn apply_page(&self, page: db::PaginationBuilder) -> db::PaginationBuilder {
-        page.page_num(1).page_size(25)
+        page.page(1).per_page(25)
     }
 }
 

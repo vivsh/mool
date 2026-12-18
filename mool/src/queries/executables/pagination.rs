@@ -15,35 +15,44 @@ impl QueryScope {
     /// Executes a paginated read by running count and slice queries.
     ///
     /// `Pagination` is one-indexed and normalizes zero values to one.
-    pub async fn page<T, S>(
+    pub async fn page<T>(
         self,
         pagination: Pagination,
-        session: &mut S,
+        session: &mut impl DbSession,
     ) -> Result<Page<T>, DbError>
     where
         T: Record + for<'r> sqlx::FromRow<'r, Row> + Send + Unpin + 'static,
-        S: DbSession,
     {
-        let page = pagination.page_num.max(1);
-        let per_page = pagination.page_size.max(1);
-        let offset = (page - 1)
-            .checked_mul(per_page)
-            .ok_or(QueryError::PaginationOverflow { page, per_page })?;
+        let pagination = Pagination::new(pagination.page, pagination.per_page);
+        let offset = pagination.offset().map_err(QueryError::from)?;
         let count_stmt =
             statement_from_plan(self.plan_count(Dialect::active())?, Arguments::default())?;
         let total = session.fetch_scalar(count_stmt).await?;
-        let items = self.slice::<T>(offset, per_page).exec(session).await?;
-        Ok(Page::new(items, total, page, per_page))
+        let items = self
+            .slice::<T>(offset, pagination.per_page)
+            .exec(session)
+            .await?;
+        Ok(Page::new(
+            items,
+            total,
+            pagination.page,
+            pagination.per_page,
+        ))
     }
 
     /// Resolves a typed pagination input and executes a paginated read.
-    pub async fn page_with<T, P, S>(self, pageable: &P, session: &mut S) -> Result<Page<T>, DbError>
+    pub async fn page_with<T>(
+        self,
+        pageable: &impl Pageable,
+        session: &mut impl DbSession,
+    ) -> Result<Page<T>, DbError>
     where
         T: Record + for<'r> sqlx::FromRow<'r, Row> + Send + Unpin + 'static,
-        P: Pageable,
-        S: DbSession,
     {
-        let pagination = pageable.apply_page(PaginationBuilder::new()).build()?;
+        let pagination = pageable
+            .apply_page(PaginationBuilder::new())
+            .build()
+            .map_err(QueryError::from)?;
         self.page(pagination, session).await
     }
 }

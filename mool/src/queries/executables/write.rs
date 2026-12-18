@@ -67,6 +67,18 @@ where
         }
     }
 
+    /// Adds an assignment only when the expression is present.
+    pub fn set_if_some<V>(
+        self,
+        column: &Column<V>,
+        expr: Option<impl IntoExpr<V>>,
+    ) -> Insert<WriteValues<'a, T>> {
+        Insert {
+            scope: self.scope,
+            row: WriteValues::record(self.row).set_if_some(column, expr),
+        }
+    }
+
     /// Copies the record payload into an owned executable.
     pub fn into_owned(self) -> OwnedInsert<T>
     where
@@ -83,6 +95,12 @@ impl<'a, T> Insert<WriteValues<'a, T>> {
     /// Adds a computed write assignment.
     pub fn set<V>(mut self, column: &Column<V>, expr: impl IntoExpr<V>) -> Self {
         self.row = self.row.set(column, expr);
+        self
+    }
+
+    /// Adds an assignment only when the expression is present.
+    pub fn set_if_some<V>(mut self, column: &Column<V>, expr: Option<impl IntoExpr<V>>) -> Self {
+        self.row = self.row.set_if_some(column, expr);
         self
     }
 }
@@ -144,6 +162,18 @@ where
         }
     }
 
+    /// Adds an assignment only when the expression is present.
+    pub fn set_if_some<V>(
+        self,
+        column: &Column<V>,
+        expr: Option<impl IntoExpr<V>>,
+    ) -> Update<WriteValues<'a, T>> {
+        Update {
+            scope: self.scope,
+            row: WriteValues::record(self.row).set_if_some(column, expr),
+        }
+    }
+
     /// Copies the record payload into an owned executable.
     pub fn into_owned(self) -> OwnedUpdate<T>
     where
@@ -160,6 +190,12 @@ impl<'a, T> Update<WriteValues<'a, T>> {
     /// Adds a computed write assignment.
     pub fn set<V>(mut self, column: &Column<V>, expr: impl IntoExpr<V>) -> Self {
         self.row = self.row.set(column, expr);
+        self
+    }
+
+    /// Adds an assignment only when the expression is present.
+    pub fn set_if_some<V>(mut self, column: &Column<V>, expr: Option<impl IntoExpr<V>>) -> Self {
+        self.row = self.row.set_if_some(column, expr);
         self
     }
 }

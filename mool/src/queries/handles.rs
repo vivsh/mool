@@ -12,7 +12,9 @@ use super::expr::{
     ColumnRef, Expr, ExprNode, IntoExpr, IntoSourceColumn, OrderExpr, Predicate, ValueNode,
 };
 use super::source::{Picked, PickedData, Source, SourceColumnRef, SourceMeta};
-use super::traits::{HasCols, IntoColumnRef, IntoSourceMeta, IntoTableSource};
+use super::traits::{
+    HasCols, HasPrimaryKeyPredicate, IntoColumnRef, IntoSourceMeta, IntoTableSource,
+};
 
 /// Database table source handle.
 #[derive(Debug, Clone, Eq)]
@@ -383,6 +385,24 @@ where
     /// Returns source-bound typed columns for this table handle.
     pub fn cols(&self) -> <M as HasCols>::Columns {
         self.columns.clone()
+    }
+
+    /// Matches the complete primary key using this handle's physical columns.
+    /// Composite keys use the tuple order defined by [`Model::PrimaryKey`].
+    pub fn pk_eq(&self, key: M::PrimaryKey) -> Predicate
+    where
+        M: HasPrimaryKeyPredicate,
+    {
+        M::pk_predicate(&self.columns, key)
+    }
+
+    /// Matches any complete primary key on this table. An empty collection matches no rows.
+    /// Keys must use the exact model key type and fit the backend's statement limits.
+    pub fn pk_in(&self, keys: impl IntoIterator<Item = M::PrimaryKey>) -> Predicate
+    where
+        M: HasPrimaryKeyPredicate,
+    {
+        M::pk_in_predicate(&self.columns, keys)
     }
 
     /// Picks one table column for an `IN (SELECT ...)` predicate.

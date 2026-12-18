@@ -1,4 +1,4 @@
-use quote::quote;
+use quote::{format_ident, quote};
 use syn::{DeriveInput, GenericArgument, PathArguments, Type, TypePath};
 
 use crate::schemable::{FieldMeta, ParsedStruct};
@@ -85,11 +85,13 @@ fn derive_model_impl(
     let into_table = gen_into_table(&parsed, &crate_path);
     let sql_enum_schema = gen_sql_enum_schema(&parsed, &crate_path);
     let search_schema = gen_search_schema(&parsed, &crate_path);
+    let pk_predicate = gen_pk_predicate(&parsed, &pk_fields, &crate_path);
 
     quote! {
         #record
         #into_table
         #sql_enum_schema
+        #pk_predicate
 
         impl #impl_generics #crate_path::Model for #ident #ty_generics #where_clause {
             type PrimaryKey = #pk_type;
@@ -105,6 +107,91 @@ fn derive_model_impl(
 
             fn primary_key(&self) -> Self::PrimaryKey {
                 #pk_value
+            }
+        }
+    }
+}
+
+fn gen_pk_predicate(
+    parsed: &ParsedStruct,
+    fields: &[&FieldMeta],
+    path: &proc_macro2::TokenStream,
+) -> proc_macro2::TokenStream {
+    use crate::record_types::{
+        array_inner_type, is_flatten, is_json, is_reference, is_selectable, is_skip,
+    };
+
+    if fields.iter().any(|field| {
+        is_skip(field)
+            || !is_selectable(field)
+            || is_flatten(field)
+            || is_reference(field)
+            || is_json(field)
+            || array_inner_type(&field.ty).is_some()
+    }) {
+        return quote! {};
+    }
+
+    let ident = &parsed.ident;
+    let cols_ident = format_ident!("{}Cols", ident);
+    let (_, ty_generics, _) = parsed.generics.split_for_impl();
+    let mut generics = parsed.generics.clone();
+    let mut key_types = Vec::new();
+    let mut keys = Vec::new();
+    let mut conditions = Vec::new();
+    for (index, field) in fields.iter().enumerate() {
+        let Some(column) = &field.ident else {
+            return quote! {};
+        };
+        let ty = &field.ty;
+        let mut parameter = format_ident!("__MoolKey{index}");
+        while generics.type_params().any(|p| p.ident == parameter)
+            || generics.const_params().any(|p| p.ident == parameter)
+        {
+            parameter = format_ident!("{parameter}_");
+        }
+        generics.params.push(syn::parse_quote! {
+            #parameter: #path::queries::IntoExpr<#ty>
+        });
+        let key = format_ident!("key_{index}");
+        conditions.push(quote! { columns.#column.eq(#key) });
+        key_types.push(parameter);
+        keys.push(key);
+    }
+    generics.make_where_clause().predicates.push(syn::parse_quote! {
+        Self: #path::Model + #path::queries::__private::HasCols<Columns = #cols_ident #ty_generics>
+    });
+    let (impl_generics, _, where_clause) = generics.split_for_impl();
+    let (key_type, key_pattern) = match key_types.as_slice() {
+        [ty] => (quote! { #ty }, quote! { #(#keys)* }),
+        _ => (quote! { (#(#key_types),*) }, quote! { (#(#keys),*) }),
+    };
+    let predicate = conditions
+        .into_iter()
+        .reduce(|left, right| quote! { #left.and(#right) });
+    let Some(first_column) = fields.first().and_then(|field| field.ident.as_ref()) else {
+        return quote! {};
+    };
+    let membership = match key_types.as_slice() {
+        [_] => quote! { #path::queries::__private::in_list(&columns.#first_column, keys) },
+        [first_type, ..] => quote! {
+            #path::queries::__private::balanced_or(
+                keys.into_iter().map(|key| <Self as #path::queries::__private::HasPrimaryKeyPredicate<#key_type>>::pk_predicate(columns, key)),
+                || #path::queries::__private::in_list(&columns.#first_column, ::core::iter::empty::<#first_type>()),
+            )
+        },
+        [] => return quote! {},
+    };
+    quote! {
+        impl #impl_generics #path::queries::__private::HasPrimaryKeyPredicate<#key_type>
+            for #ident #ty_generics #where_clause
+        {
+            fn pk_predicate(columns: &Self::Columns, #key_pattern: #key_type) -> #path::queries::Predicate {
+                #predicate
+            }
+
+            fn pk_in_predicate(columns: &Self::Columns, keys: impl ::core::iter::IntoIterator<Item = #key_type>) -> #path::queries::Predicate {
+                #membership
             }
         }
     }

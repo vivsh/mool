@@ -71,6 +71,18 @@ where
             row: WriteValues::record(self.row).set(column, expr),
         }
     }
+
+    /// Adds an assignment only when the expression is present.
+    pub fn set_if_some<V>(
+        self,
+        column: &Column<V>,
+        expr: Option<impl IntoExpr<V>>,
+    ) -> ReturningInsert<R, WriteValues<'a, T>> {
+        ReturningInsert {
+            returning: self.returning,
+            row: WriteValues::record(self.row).set_if_some(column, expr),
+        }
+    }
 }
 
 impl<'a, R, T> ReturningInsert<R, WriteValues<'a, T>>
@@ -80,6 +92,12 @@ where
     /// Adds a computed write assignment.
     pub fn set<V>(mut self, column: &Column<V>, expr: impl IntoExpr<V>) -> Self {
         self.row = self.row.set(column, expr);
+        self
+    }
+
+    /// Adds an assignment only when the expression is present.
+    pub fn set_if_some<V>(mut self, column: &Column<V>, expr: Option<impl IntoExpr<V>>) -> Self {
+        self.row = self.row.set_if_some(column, expr);
         self
     }
 }
@@ -127,6 +145,16 @@ where
         let (plan, args) = self.returning.plan_update(&self.row, Dialect::active())?;
         session.fetch_all(statement_from_plan(plan, args)?).await
     }
+
+    /// Executes one update and accepts zero or one returned row.
+    /// Multiple returned rows are an error; this does not roll back the mutation.
+    pub async fn exec_optional<S>(self, session: &mut S) -> Result<Option<R>, DbError>
+    where
+        R: for<'r> sqlx::FromRow<'r, Row> + Send + Unpin + 'static,
+        S: DbSession,
+    {
+        optional_mutation_row(self.exec(session).await?)
+    }
 }
 
 impl<'a, R, T> ReturningUpdate<R, &'a T>
@@ -145,6 +173,18 @@ where
             row: WriteValues::record(self.row).set(column, expr),
         }
     }
+
+    /// Adds an assignment only when the expression is present.
+    pub fn set_if_some<V>(
+        self,
+        column: &Column<V>,
+        expr: Option<impl IntoExpr<V>>,
+    ) -> ReturningUpdate<R, WriteValues<'a, T>> {
+        ReturningUpdate {
+            returning: self.returning,
+            row: WriteValues::record(self.row).set_if_some(column, expr),
+        }
+    }
 }
 
 impl<'a, R, T> ReturningUpdate<R, WriteValues<'a, T>>
@@ -154,6 +194,12 @@ where
     /// Adds a computed write assignment.
     pub fn set<V>(mut self, column: &Column<V>, expr: impl IntoExpr<V>) -> Self {
         self.row = self.row.set(column, expr);
+        self
+    }
+
+    /// Adds an assignment only when the expression is present.
+    pub fn set_if_some<V>(mut self, column: &Column<V>, expr: Option<impl IntoExpr<V>>) -> Self {
+        self.row = self.row.set_if_some(column, expr);
         self
     }
 }
@@ -188,6 +234,25 @@ where
             .fetch_all(statement_from_plan(plan, Arguments::default())?)
             .await
     }
+
+    /// Executes one delete and accepts zero or one returned row.
+    /// Multiple returned rows are an error; this does not roll back the mutation.
+    pub async fn exec_optional<S>(self, session: &mut S) -> Result<Option<R>, DbError>
+    where
+        R: for<'r> sqlx::FromRow<'r, Row> + Send + Unpin + 'static,
+        S: DbSession,
+    {
+        optional_mutation_row(self.exec(session).await?)
+    }
+}
+
+fn optional_mutation_row<R>(mut rows: Vec<R>) -> Result<Option<R>, DbError> {
+    if rows.len() > 1 {
+        return Err(DbError::MultipleMutationRows {
+            returned: rows.len(),
+        });
+    }
+    Ok(rows.pop())
 }
 
 impl<R, T> ReturningBatchInsert<'_, R, T>

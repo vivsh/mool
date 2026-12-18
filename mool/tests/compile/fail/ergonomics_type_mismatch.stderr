@@ -1,0 +1,50 @@
+error[E0271]: type mismatch resolving `<[&str; 1] as IntoIterator>::Item == i64`
+  --> tests/compile/fail/ergonomics_type_mismatch.rs:20:25
+   |
+20 |     let _ = posts.pk_in(["wrong"]);
+   |                   ----- ^^^^^^^^^ expected `i64`, found `&str`
+   |                   |
+   |                   required by a bound introduced by this call
+   |
+note: required by a bound in `ModelTable::<M>::pk_in`
+  --> src/queries/handles.rs
+   |
+   |     pub fn pk_in(&self, keys: impl IntoIterator<Item = M::PrimaryKey>) -> Predicate
+   |                                                 ^^^^^^^^^^^^^^^^^^^^ required by this bound in `ModelTable::<M>::pk_in`
+
+error[E0271]: type mismatch resolving `<[i64; 1] as IntoIterator>::Item == (i64, i64)`
+  --> tests/compile/fail/ergonomics_type_mismatch.rs:21:31
+   |
+21 |     let _ = memberships.pk_in([1_i64]);
+   |                         ----- ^^^^^^^ expected `(i64, i64)`, found `i64`
+   |                         |
+   |                         required by a bound introduced by this call
+   |
+   = note: expected tuple `(i64, i64)`
+               found type `i64`
+note: required by a bound in `ModelTable::<M>::pk_in`
+  --> src/queries/handles.rs
+   |
+   |     pub fn pk_in(&self, keys: impl IntoIterator<Item = M::PrimaryKey>) -> Predicate
+   |                                                 ^^^^^^^^^^^^^^^^^^^^ required by this bound in `ModelTable::<M>::pk_in`
+
+error[E0277]: the trait bound `&str: IntoExpr<bool>` is not satisfied
+  --> tests/compile/fail/ergonomics_type_mismatch.rs:22:76
+   |
+22 |     let _ = db::from(&posts).update_values().set_if_some(&posts.published, Some("true"));
+   |                                              -----------                   ^^^^^^^^^^^^ the trait `IntoExpr<bool>` is not implemented for `&str`
+   |                                              |
+   |                                              required by a bound introduced by this call
+   |
+help: the trait `IntoExpr<bool>` is not implemented for `&str`
+      but trait `IntoExpr<std::string::String>` is implemented for it
+  --> src/queries/expr.rs
+   |
+   | impl IntoExpr<String> for &str {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: for that trait implementation, expected `std::string::String`, found `bool`
+note: required by a bound in `queries::executables::write::<impl mool::queries::Update<WriteValues<'a, T>>>::set_if_some`
+  --> src/queries/executables/write.rs
+   |
+   |     pub fn set_if_some<V>(mut self, column: &Column<V>, expr: Option<impl IntoExpr<V>>) -> Self {
+   |                                                                           ^^^^^^^^^^^ required by this bound in `queries::executables::write::<impl Update<WriteValues<'a, T>>>::set_if_some`

@@ -16,7 +16,8 @@ impl<T> Page<T> {
         let total_pages = if per_page == 0 {
             0
         } else {
-            (total.max(0) as usize).div_ceil(per_page)
+            let pages = (total.max(0) as u64).div_ceil(per_page as u64);
+            usize::try_from(pages).unwrap_or(usize::MAX)
         };
         Self {
             items,

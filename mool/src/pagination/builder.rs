@@ -1,8 +1,6 @@
 //! Pagination builder used by `Pageable` implementations.
 
-use crate::QueryError;
-
-use super::Pagination;
+use super::{Pagination, PaginationError};
 
 /// Request-side pagination builder passed to `Pageable` implementations.
 ///
@@ -10,8 +8,8 @@ use super::Pagination;
 /// query terminal resolves the builder.
 #[derive(Default)]
 pub struct PaginationBuilder {
-    page_num: Option<usize>,
-    page_size: Option<usize>,
+    page: Option<usize>,
+    per_page: Option<usize>,
 }
 
 impl PaginationBuilder {
@@ -21,23 +19,23 @@ impl PaginationBuilder {
     }
 
     /// Sets the requested one-indexed page number.
-    pub fn page_num(mut self, page_num: usize) -> Self {
-        self.page_num = Some(page_num);
+    pub fn page(mut self, page: usize) -> Self {
+        self.page = Some(page);
         self
     }
 
     /// Sets the requested number of rows per page.
-    pub fn page_size(mut self, page_size: usize) -> Self {
-        self.page_size = Some(page_size);
+    pub fn per_page(mut self, per_page: usize) -> Self {
+        self.per_page = Some(per_page);
         self
     }
 
-    pub(crate) fn build(self) -> Result<Pagination, QueryError> {
-        let page_num = self.page_num.ok_or(QueryError::MissingPageNumber)?;
-        let page_size = self.page_size.ok_or(QueryError::MissingPageSize)?;
-        Ok(Pagination {
-            page_num,
-            page_size,
-        })
+    /// Resolves complete input and validates its limit and offset.
+    pub fn build(self) -> Result<Pagination, PaginationError> {
+        let page = self.page.ok_or(PaginationError::MissingPageNumber)?;
+        let per_page = self.per_page.ok_or(PaginationError::MissingPageSize)?;
+        let pagination = Pagination::new(page, per_page);
+        pagination.offset()?;
+        Ok(pagination)
     }
 }

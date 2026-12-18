@@ -1,7 +1,7 @@
 //! Public traits implemented by generated typed-query metadata.
-use crate::interfaces::Record;
+use crate::interfaces::{Model, Record};
 
-use super::expr::ColumnRef;
+use super::expr::{ColumnRef, Predicate};
 use super::handles::{Reference, Table};
 use super::source::{ProjectionSource, Source, SourceMeta};
 
@@ -31,6 +31,18 @@ pub trait HasCols: Record {
     /// Builds columns owned by a logical reference handle.
     #[doc(hidden)]
     fn cols_for_reference(reference: &Reference) -> Self::Columns;
+}
+
+/// Builds a primary-key predicate from the columns of an existing model handle.
+/// The key parameter allows derives to provide this capability conditionally,
+/// without requiring every model's key type to support expression binding.
+#[doc(hidden)]
+pub trait HasPrimaryKeyPredicate<K = <Self as Model>::PrimaryKey>: Model + HasCols {
+    /// Builds equality predicates for all key components in primary-key order.
+    fn pk_predicate(columns: &Self::Columns, key: K) -> Predicate;
+
+    /// Matches any complete key in the supplied collection.
+    fn pk_in_predicate(columns: &Self::Columns, keys: impl IntoIterator<Item = K>) -> Predicate;
 }
 
 /// Converts table-like values into a typed query root.

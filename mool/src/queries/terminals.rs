@@ -12,7 +12,7 @@ use super::executables::{
 };
 use super::expr::IntoExpr;
 use super::scope::{QueryScope, ReturningScope};
-use super::values::WriteInput;
+use super::values::{WriteInput, WriteValues};
 
 impl QueryScope {
     /// Builds an executable that fetches all selected rows.
@@ -69,12 +69,22 @@ impl QueryScope {
         Insert { scope: self, row }
     }
 
+    /// Builds an insert using only explicit typed assignments.
+    pub fn insert_values(self) -> Insert<WriteValues<'static>> {
+        self.insert(WriteValues::default())
+    }
+
     /// Builds an executable that updates matching rows from one record.
     pub fn update<W>(self, row: W) -> Update<W>
     where
         W: WriteInput,
     {
         Update { scope: self, row }
+    }
+
+    /// Builds an update using only explicit typed assignments.
+    pub fn update_values(self) -> Update<WriteValues<'static>> {
+        self.update(WriteValues::default())
     }
 
     /// Builds an executable that deletes matching rows.
@@ -161,6 +171,11 @@ where
         }
     }
 
+    /// Builds a returning insert using only explicit typed assignments.
+    pub fn insert_values(self) -> ReturningInsert<R, WriteValues<'static>> {
+        self.insert(WriteValues::default())
+    }
+
     /// Builds a returning update executable.
     pub fn update<W>(self, row: W) -> ReturningUpdate<R, W>
     where
@@ -170,6 +185,11 @@ where
             returning: self,
             row,
         }
+    }
+
+    /// Builds a returning update using only explicit typed assignments.
+    pub fn update_values(self) -> ReturningUpdate<R, WriteValues<'static>> {
+        self.update(WriteValues::default())
     }
 
     /// Builds a returning delete executable.

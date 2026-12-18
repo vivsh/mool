@@ -76,6 +76,43 @@ impl<'a, R> WriteValues<'a, R> {
         self.set_in_place(column, expr.into_expr().node);
         self
     }
+
+    /// Assigns a typed expression only when it is present.
+    pub fn set_if_some<T>(self, column: &Column<T>, expr: Option<impl IntoExpr<T>>) -> Self {
+        match expr {
+            Some(expr) => self.set(column, expr),
+            None => self,
+        }
+    }
+}
+
+impl WriteInput for WriteValues<'_, ()> {
+    fn insert_shape(&self, table: &Table) -> Result<WriteParts, QueryError> {
+        self.expression_parts(table)
+    }
+
+    fn insert_parts(&self, table: &Table) -> Result<WriteParts, QueryError> {
+        self.expression_parts(table)
+    }
+
+    fn update_shape(&self, table: &Table) -> Result<WriteParts, QueryError> {
+        self.expression_parts(table)
+    }
+
+    fn update_parts(&self, table: &Table) -> Result<WriteParts, QueryError> {
+        self.expression_parts(table)
+    }
+}
+
+impl WriteValues<'_, ()> {
+    fn expression_parts(&self, table: &Table) -> Result<WriteParts, QueryError> {
+        let mut state = WriteState::new(table);
+        state.add_sets(&self.sets)?;
+        if state.columns.is_empty() {
+            return Err(QueryError::BindError("no write values".to_string()));
+        }
+        Ok(state.finish_shape())
+    }
 }
 
 impl<T> WriteInput for &T
@@ -142,9 +179,7 @@ where
             ));
         }
         state.add_record::<R>(mode)?;
-        for set in &self.sets {
-            state.add_set(set)?;
-        }
+        state.add_sets(&self.sets)?;
         Ok(state.finish_shape())
     }
 
@@ -152,9 +187,7 @@ where
         let mut state = WriteState::new(table);
         if let Some(record) = self.record {
             state.add_record::<R>(mode)?;
-            for set in &self.sets {
-                state.add_set(set)?;
-            }
+            state.add_sets(&self.sets)?;
             return state.finish_with_record(record, mode);
         }
         Err(QueryError::BindError(
@@ -191,6 +224,13 @@ impl<'a> WriteState<'a> {
         let columns = write_columns::<R>(self.table, mode)?;
         for column in columns {
             self.push_prebound(column);
+        }
+        Ok(())
+    }
+
+    fn add_sets(&mut self, sets: &[WriteSet]) -> Result<(), QueryError> {
+        for set in sets {
+            self.add_set(set)?;
         }
         Ok(())
     }

@@ -1,5 +1,8 @@
 //! Canonical imports for application code using Mool.
 
+pub use crate::{
+    BoundedPage, Page, PageParams, Pageable, Pagination, PaginationBuilder, PaginationError,
+};
 pub use crate::{gaman, migrations, schema, sqlx};
 
 #[cfg(all(mool_has_backend, feature = "fuzzy-search"))]
@@ -14,10 +17,9 @@ pub use crate::queries::{Expr, IntoExpr, ParamSource, ParamSpec, QueryPlan, func
 pub use crate::{
     Backref, DbConf, DbError, DbPool, DbSession, FilterBuilder, Filterable, JoinColumn,
     JoinRelation, JoinType, ManyBackref, ManyToMany, Model, ModelSchema, NoPrefix, OneBackref,
-    Page, Pageable, Pagination, PaginationBuilder, PrefetchKey, QueryError, ReceivesPrefetch,
-    Record, RecordSchema, Sort, SortBuilder, SortDirection, SortKey, SortParseError, Sortable,
-    SqlEnum, Statement, TablePrefix, backref, from, many_to_many, meta, out, prefetch, query,
-    random_order, val, var,
+    PrefetchKey, QueryError, ReceivesPrefetch, Record, RecordSchema, Sort, SortBuilder,
+    SortDirection, SortKey, SortParseError, Sortable, SqlEnum, Statement, TablePrefix, backref,
+    from, many_to_many, meta, out, prefetch, query, random_order, val, var,
 };
 #[cfg(not(mool_has_backend))]
 pub use crate::{DbConf, DbError, DbPool};

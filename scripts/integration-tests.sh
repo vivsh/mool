@@ -120,7 +120,7 @@ run_cargo_suite() {
     --test sqlx_smoke --test sqlx_transactions --test batch_writes_sqlx \
     --test datetime_sqlx --test many_to_many_mutations_sqlx \
     --test source_driven_mutations_sqlx --test recursive_ctes_sqlx --test lateral_projections \
-    --test conditional_upsert --test nullable_json_sqlx \
+    --test conditional_upsert --test nullable_json_sqlx --test typed_values \
     --test test_database -- --ignored
 }
 

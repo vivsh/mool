@@ -27,6 +27,8 @@ fn public_macro_contracts_compile_as_documented() {
     tests.compile_fail("tests/compile/fail/sql_enum_data_variant.rs");
     tests.compile_fail("tests/compile/fail/sql_enum_int_missing_code.rs");
     tests.compile_fail("tests/compile/fail/column_type_mismatch.rs");
+    tests.compile_fail("tests/compile/fail/typed_value_key_mismatch.rs");
+    tests.compile_fail("tests/compile/fail/ergonomics_type_mismatch.rs");
     tests.compile_fail("tests/compile/fail/projection_type_mismatch.rs");
     tests.compile_fail("tests/compile/fail/variable_type_mismatch.rs");
     tests.compile_fail("tests/compile/fail/write_type_mismatch.rs");

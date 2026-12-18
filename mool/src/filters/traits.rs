@@ -19,3 +19,14 @@ pub trait Filterable {
     /// Appends this filter's predicates to the provided builder.
     fn apply_filter(&self, filter: FilterBuilder<Self::Model>) -> FilterBuilder<Self::Model>;
 }
+
+impl<T: Filterable> Filterable for Option<T> {
+    type Model = T::Model;
+
+    fn apply_filter(&self, filter: FilterBuilder<Self::Model>) -> FilterBuilder<Self::Model> {
+        match self {
+            Some(value) => value.apply_filter(filter),
+            None => filter,
+        }
+    }
+}

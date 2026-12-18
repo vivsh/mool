@@ -5,6 +5,21 @@ Changelog structure and Rust semantic-versioning conventions.
 
 ## Unreleased
 
+- Add backend-independent `BoundedPage` for strict request pagination.
+- Support record-free `insert_values` and `update_values`, conditional
+  `set_if_some`, and cardinality-aware returning `exec_optional`.
+- Compose optional filters and sorts directly and match complete primary-key
+  collections with `pk_in`.
+- Accept SQL-bindable Rust values directly in typed expressions, preserving
+  the parameter binding and type checks of `db::val`.
+- Add `ModelTable::pk_eq` for complete scalar and composite primary-key
+  predicates, using the physical columns of the bound table handle.
+- Unify numbered pagination across backendless and database builds.
+  `PageParams::resolve` applies caller-owned defaults and bounds.
+  `Pagination` and its builder use `page` and `per_page`; `page` and
+  `page_with` require only the row type as an explicit generic.
+  Pagination failures carry a backend-independent `PaginationError`.
+
 ## 0.2.17
 
 ### Added
